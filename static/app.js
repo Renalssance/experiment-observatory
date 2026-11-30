@@ -1,5 +1,12 @@
 'use strict';
 
+function chartYScale(points) {
+  const ymin = Math.min(0, ...points.map(point => point.y)) * 1.08;
+  const ymax = Math.max(0, ...points.map(point => point.y)) * 1.08;
+  const range = ymax - ymin || 1;
+  return {ymin, range, Y: value => 202 - (value - ymin) / range * 176};
+}
+
 function mountRuntime(root, runId, studyId) {
   const $ = id => root.querySelector(`#${id}`);
   const colors = ['var(--accent)', 'var(--orange)', 'var(--green)'];
@@ -123,9 +130,10 @@ function mountRuntime(root, runId, studyId) {
     const all=series.flatMap(s=>s.points).filter(p=>finite(p.x)&&finite(p.y));
     if(!all.length){box.append(el('div','empty','暂无逐步记录 · 旧实验可能未采集此指标'));return;}
     const svg=svgElement('svg',{viewBox:'0 0 560 240',role:'img','aria-label':id==='loss-chart'?'训练损失曲线':id==='iou-chart'?'验证指标曲线':series[0]?.name || '指标曲线'});
-    const xmax=Math.max(1,...all.map(p=>p.x));let ymax=Math.max(...all.map(p=>p.y))*1.08 || 1;
-    const X=x=>48+x/xmax*494,Y=y=>202-y/ymax*176;
-    for(let i=0;i<5;i++){const y=i*ymax/4;svg.append(svgElement('line',{x1:48,y1:Y(y),x2:542,y2:Y(y),class:'grid'}));const t=svgElement('text',{x:40,y:Y(y)+3,'text-anchor':'end'});t.textContent=y.toFixed(ymax<1?2:1)+(percent?'%':'');svg.append(t);}
+    const xmax=Math.max(1,...all.map(p=>p.x));
+    const {ymin, range, Y} = chartYScale(all);
+    const X=x=>48+x/xmax*494;
+    for(let i=0;i<5;i++){const y=ymin+i*range/4;svg.append(svgElement('line',{x1:48,y1:Y(y),x2:542,y2:Y(y),class:'grid'}));const t=svgElement('text',{x:40,y:Y(y)+3,'text-anchor':'end'});t.textContent=y.toFixed(range<1?2:1)+(percent?'%':'');svg.append(t);}
     for(let i=0;i<5;i++){const x=xmax*i/4,t=svgElement('text',{x:X(x),y:224,'text-anchor':'middle'});t.textContent=Math.round(x);svg.append(t);}
     const axis=svgElement('text',{x:542,y:238,'text-anchor':'end'});axis.textContent=join?'累计训练步数':'本次运行步数';svg.append(axis);
     if(join){
@@ -156,8 +164,11 @@ function mountRuntime(root, runId, studyId) {
     const evaluation=d.evaluations.find(row => row.split==='validation');
     const val=evaluation?.metrics?.metrics || evaluation?.metrics || {};
     const fixedKey='miou_fixed19_absent_zero', presentKey='miou_present_union';
-    const scores = Object.keys(val).filter(key=>!['step','epoch'].includes(key) && finite(val[key]));
-    const metric=finite(val[fixedKey]) ? fixedKey : finite(val[presentKey]) ? presentKey : scores[0];
+    const test=d.evaluations.find(row => row.split==='test');
+    const testValues=test?.metrics?.metrics || test?.metrics || {};
+    const primaryValues=Object.keys(val).length ? val : testValues;
+    const scores = Object.keys(primaryValues).filter(key=>!['step','epoch'].includes(key) && finite(primaryValues[key]));
+    const metric=finite(primaryValues[fixedKey]) ? fixedKey : finite(primaryValues[presentKey]) ? presentKey : scores[0];
     const isIoU = [fixedKey,presentKey].includes(metric);
     const factor = isIoU ? 100 : 1;
     const format = n => finite(n) ? isIoU ? pct(n) : String(n) : '—';
@@ -170,9 +181,8 @@ function mountRuntime(root, runId, studyId) {
       finite(row?.step) ? `${row.step} 步` : ''].filter(Boolean).join(' · ');
     const metricLabel=isIoU && finite(val[metric])?(metric===fixedKey ? '固定 19 类' : '出现类别的交并比均值'):'';
     $('miou-note').textContent=[metricLabel,evaluationTime(evaluation)].filter(Boolean).join(' · ');
-    const test=d.evaluations.find(row => row.split==='test');
     $('test-card').hidden=!test;
-    $('test-miou').textContent=format((test?.metrics?.metrics || test?.metrics || {})[metric]);
+    $('test-miou').textContent=format(testValues[metric]);
     $('test-note').textContent=evaluationTime(test);
     const evaluationOnly=c.mode==='evaluation';
     $('baseline-progress-label').textContent=evaluationOnly?'评估进度':d.train.length?'训练进度':'采样进度';

@@ -44,8 +44,8 @@ studies/
     metrics.csv
 ```
 
-- `run.json` 可登记运行的 ID、主机和配置。`train.jsonl`、`val.jsonl` 每行写一个 JSON 对象，用数值型 `step` 表示步数。训练示例为 `{"step":10,"loss":0.21}`，评估示例为 `{"step":10,"split":"dev","metrics":{"p95_ms":12.4}}`。
-- `status.json` 记录运行状态及可选的最终验证、测试结果。训练曲线在长记录中按步幅抽样并保留首末点，页面标明抽样情况。评估和遥测各读取最近最多 8 MB、5000 行。
+- 在 `results/<运行目录>/` 下，目录名就是运行 ID，`run.json` 可登记主机和配置。实验档案内的 `studies/<实验ID>/runs/<运行目录>/` 则以 `run.json` 登记的 ID 为准。`train.jsonl`、`val.jsonl` 每行写一个 JSON 对象，用数值型 `step` 表示步数。训练示例为 `{"step":10,"loss":0.21}`，评估示例为 `{"step":10,"split":"dev","metrics":{"p95_ms":12.4}}`。
+- `status.json` 记录运行状态及可选的最终验证、测试结果。训练曲线完整显示不超过 10,000 条的有效记录。超过后按固定步幅抽样，保留首末点，页面标明步幅。评估和遥测各读取最近最多 8 MB、5000 行。
 - `experiment.json` 示例为 `{"id":"latency","name":"延迟评估","parents":[]}`。把上游实验 ID 加入 `parents` 即可建立血缘。同目录的 `REPORT.md`、`SPEC.md`、CSV 与图件可从 `/history/latency` 浏览。
 - `research-route.json` 示例为 `{"questions":[{"id":"speed","title":"并发如何影响延迟？","studies":["latency"]}]}`。完整的对比实验、多组运行、报告和实时快照示例见 [demo.py](demo.py)。
 

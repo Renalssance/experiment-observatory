@@ -77,3 +77,26 @@ test('a failed sample stays separate from the completed comparison run', () => {
   assert.doesNotMatch(completed, /33\.28/);
   assert.match(partial, /33\.28.*batch.*失败.*第 50 步/);
 });
+
+
+test('live progress needs a declared budget to infer group completion', () => {
+  const source = readFileSync(join(__dirname, 'campaign.js'), 'utf8');
+  const ctx = vm.createContext({statusBadge: (state, text) => text || state});
+  const campaign = vm.runInContext(source + '\ncampaignView', ctx);
+  const snapshot = {connected: true, running: true, status: {phase: 'TRAIN'},
+    curves: {pilot: [{epoch: 1, train_loss: 0.2, val_miou: 0.8}]}};
+  const live = campaign.details(snapshot);
+  assert.match(live, /总轮数未登记/);
+  assert.doesNotMatch(live, /已完成|<progress/);
+  assert.match(campaign.details({...snapshot, epochs: 1}), /已完成/);
+});
+
+test('signed metrics fit the chart and higher values plot above lower values', () => {
+  const source = readFileSync(join(__dirname, '..', 'static', 'app.js'), 'utf8');
+  const scale = vm.runInNewContext(source.slice(0, source.indexOf('function mountRuntime')) + '\nchartYScale');
+  for (const values of [[-2, 1], [-4, -1], [0, 0], [1, 2]]) {
+    const {Y} = scale(values.map(y => ({y})));
+    assert.ok(values.every(y => Y(y) >= 26 && Y(y) <= 202));
+    if (values[0] !== values[1]) assert.ok(Y(values[0]) > Y(values[1]));
+  }
+});

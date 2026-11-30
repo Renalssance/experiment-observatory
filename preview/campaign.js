@@ -8,8 +8,7 @@ const campaignView = (() => {
   const liveClock = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit',
   });
-  let stepsPerEpoch = 1;
-  let epochsPerGroup = 1;
+  const plannedEpochs = snapshot => Number.isInteger(snapshot.epochs) && snapshot.epochs > 0 ? snapshot.epochs : null;
 
   const syncErrors = {timeout: 'SSH 同步超时', invalid_snapshot: '服务器快照格式无效',
     ssh_unavailable: 'SSH 暂时无法连接', api_unavailable: '本机运行接口暂时无法读取'};
@@ -59,18 +58,19 @@ const campaignView = (() => {
     return {WAITING_GPU: '等待 GPU', TRAIN: '训练中', EVALUATE: '评估中', TEST: '测试中'}[status.phase] || '运行中';
   }
 
-  function livePhase(status) {
+  function livePhase(status, snapshot) {
+    const epochsPerGroup = plannedEpochs(snapshot);
     const name = escape(status.arm);
     if (!name || !status.epoch) return '';
     const detail = status.phase === 'EVALUATE' ? ` · ${status.split === 'val' ? '验证集' : '训练集'}评估`
-      : status.batch ? ` · 第 ${status.batch} / ${stepsPerEpoch} 批` : '';
-    return `${name} · 第 ${status.epoch} / ${epochsPerGroup} 轮${detail}`;
+      : status.batch ? ` · 第 ${status.batch}${snapshot.steps_per_epoch ? ` / ${snapshot.steps_per_epoch}` : ''} 批` : '';
+    return `${name} · 第 ${status.epoch}${epochsPerGroup ? ` / ${epochsPerGroup}` : ''} 轮${detail}`;
   }
 
   function liveDetails(snapshot, archivedCompleted) {
     const {status = {}, curves = {}, synced_at: syncedAt, connected} = snapshot;
-    stepsPerEpoch = snapshot.steps_per_epoch || 1;
-    epochsPerGroup = snapshot.epochs || Math.max(1,...Object.values(curves).flat().map(p=>p.epoch));
+    const stepsPerEpoch = snapshot.steps_per_epoch || 1;
+    const epochsPerGroup = plannedEpochs(snapshot);
     const groupSteps = stepsPerEpoch * epochsPerGroup;
     const palette = Object.fromEntries(Object.keys(curves).map((key,i)=>[key,{
       label:escape(snapshot.labels?.[key] || key), color:['var(--accent)','var(--orange)','var(--green)'][i%3]}]));
@@ -84,7 +84,7 @@ const campaignView = (() => {
       }
       const groupState = status.arm === group && (status.phase === 'FAILED' || snapshot.running)
         ? liveState(snapshot, archivedCompleted)
-        : latest?.epoch === epochsPerGroup ? '已完成' : completed ? '状态待确认' : '待运行';
+        : epochsPerGroup && latest?.epoch === epochsPerGroup ? '已完成' : completed ? '状态待确认' : '待运行';
       return {group, label, points, latest, completed, groupState};
     });
     const total = records.reduce((sum, record) => sum + record.completed, 0);
@@ -105,10 +105,10 @@ const campaignView = (() => {
     const issue = (syncErrors[snapshot.sync_error] || '') + incomplete;
     return `<section class="section live-progress" id="progress"><div class="section-head"><h2>各组轮末进度</h2><span class="muted">${[updated, sync].filter(Boolean).join(' · ')}</span></div>
       <div class="sheet progress-content">${issue ? `<p class="muted" role="status">${escape(issue)}</p>` : ''}
-      <p>${[liveState(snapshot, archivedCompleted), livePhase(status)].filter(Boolean).join(' · ')}</p>
-      <div class="live-total"><progress aria-label="训练总进度" value="${total}" max="${maximum}"></progress><span class="numeric">${records.length} 组合计 · ${int.format(total)} / ${int.format(maximum)} 步</span></div>
+      <p>${[liveState(snapshot, archivedCompleted), livePhase(status, snapshot)].filter(Boolean).join(' · ')}</p>
+      <div class="live-total">${maximum ? `<progress aria-label="训练总进度" value="${total}" max="${maximum}"></progress>` : ''}<span class="numeric">${records.length} 组合计 · ${int.format(total)}${maximum ? ` / ${int.format(maximum)}` : ''} 步${epochsPerGroup ? '' : ' · 总轮数未登记'}</span></div>
       <div class="table-wrap" tabindex="0" role="region" aria-label="各组训练进度"><table class="run-table"><thead><tr>${['种子', '组别', '状态', '训练步', '最近评估步', escape(snapshot.validation_label || '验证指标')].map(field => `<th scope="col">${field}</th>`).join('')}</tr></thead>
-      <tbody>${records.map(({label, latest, completed, groupState}) => `<tr><td class="numeric">${escape(snapshot.seed ?? "—")}</td><td class="group">${label}</td><td>${statusBadge(({已完成:'COMPLETED',失败:'FAILED',运行中:'RUNNING'})[groupState] || 'UNCONFIRMED', groupState)}</td><td class="numeric">${int.format(completed)} / ${int.format(groupSteps)}</td><td class="numeric">${latest ? int.format(latest.epoch * stepsPerEpoch) : '—'}</td><td class="numeric">${latest ? score(latest.val_miou * 100) : '—'}</td></tr>`).join('')}</tbody></table></div></div>
+      <tbody>${records.map(({label, latest, completed, groupState}) => `<tr><td class="numeric">${escape(snapshot.seed ?? "—")}</td><td class="group">${label}</td><td>${statusBadge(({已完成:'COMPLETED',失败:'FAILED',运行中:'RUNNING'})[groupState] || 'UNCONFIRMED', groupState)}</td><td class="numeric">${int.format(completed)}${epochsPerGroup ? ` / ${int.format(groupSteps)}` : ''}</td><td class="numeric">${latest ? int.format(latest.epoch * stepsPerEpoch) : '—'}</td><td class="numeric">${latest ? score(latest.val_miou * 100) : '—'}</td></tr>`).join('')}</tbody></table></div></div>
       </section><section class="section" id="curves"><div class="section-head"><h2>曲线</h2><span class="muted">轮末评估</span></div><div class="chart-layout">${metrics.map(chart).join('')}</div></section>`;
   }
 

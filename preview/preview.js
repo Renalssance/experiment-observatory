@@ -507,7 +507,7 @@ function resultSummary(study, primary) {
   if (primary?.evaluations.length) {
     const checkpoint = primary.checkpoint?.sha ? ` · ${escape(primary.checkpoint.name)}
       <code title="${escape(primary.checkpoint.sha)}">${escape(primary.checkpoint.sha.slice(0, 12))}</code>` : '';
-    return `<section class="section" id="results"><div class="section-head"><h2>验证与测试</h2></div><div class="sheet result-summary"><div class="eval-grid">${primary.evaluations.map(row => `<div><h3>${row.split === 'test' ? '独立测试' : '验证'}</h3><span class="metric-number">${escape((row.metrics.metrics || row.metrics)[primary.metric] ?? '—')}</span><p>${escape(primary.metric)} · ${int.format(row.step)} 步</p></div>`).join('')}</div><div>${attachments(study)}<p><a href="${runLink(primary.id)}">${escape(primary.id)} ${arrow}</a> · ${escape(primary.host || '')}${checkpoint}</p></div></div></section>`;
+    return `<section class="section" id="results"><div class="section-head"><h2>验证与测试</h2></div><div class="sheet result-summary"><div class="eval-grid">${primary.evaluations.map(row => `<div><h3>${row.split === 'test' ? '独立测试' : '验证'}</h3><span class="metric-number">${escape((row.metrics.metrics || row.metrics)[primary.metric] ?? '—')}</span><p>${escape(primary.metric)} · ${Number.isFinite(row.step) ? `第 ${int.format(row.step)} 步` : '评估步未记录'}</p></div>`).join('')}</div><div>${attachments(study)}<p><a href="${runLink(primary.id)}">${escape(primary.id)} ${arrow}</a> · ${escape(primary.host || '')}${checkpoint}</p></div></div></section>`;
   }
   if (study.commonSteps) {
     const comparisons = study.commonSteps.map(([budget, step, difference]) =>
@@ -528,7 +528,7 @@ function renderLive() {
   const label = campaignView.status(snapshot, archivedCompleted);
   for (const node of view.querySelectorAll('[data-live-state]')) node.innerHTML = statusBadge(label === '失败' ? 'FAILED' : label === '已完成' ? 'COMPLETED' : snapshot.connected ? snapshot.status?.phase : 'UNCONFIRMED', label);
   const home = document.getElementById('latest-study');
-  if (home) home.textContent = [label, campaignView.phase(snapshot.status || {})].filter(Boolean).join(' · ');
+  if (home) home.textContent = [label, campaignView.phase(snapshot.status || {}, snapshot)].filter(Boolean).join(' · ');
   const detail = document.getElementById('full-ib-live');
   if (detail) {
     const markup = campaignView.details(snapshot, archivedCompleted);

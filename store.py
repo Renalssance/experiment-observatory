@@ -66,30 +66,43 @@ class Store:
                     warnings.extend(cached[2])
                     return cached[1]
                 start = len(warnings)
-                # Sample the entire history, not just the tail. Two streaming
-                # passes keep memory bounded even beyond the former 8 MB cap.
+                # Keep short histories intact. For long histories, sample a stable
+                # prefix in a second pass so the response stays bounded.
+                limit = 10_000
+                result, bad, valid = [], 0, 0
+
+                def parse_row(line):
+                    row = strict_json(line)
+                    if not isinstance(row, dict):
+                        raise ValueError('Expected object')
+                    return row
+
                 with path.open('rb') as f:
-                    count = sum(1 for _ in f)
-                    f.seek(0)
-                    stride = max(2, (count + 9999) // 10000)
-                    result, bad, valid = [], 0, 0
-                    last = None
-                    for index, line in enumerate(f):
-                        if index >= count:
-                            break  # A stable prefix while the trainer appends.
+                    for line in f:
                         try:
-                            row = strict_json(line)
-                            if not isinstance(row, dict):
-                                raise ValueError('Expected object')
-                            if valid % stride == 0:
-                                result.append(row)
-                            last = row
-                            valid += 1
+                            row = parse_row(line)
                         except (ValueError, UnicodeError):
                             bad += 1
-                    if last is not None and (valid - 1) % stride != 0:
-                        result.append(last)
-                if valid > 1:
+                            continue
+                        valid += 1
+                        if valid <= limit:
+                            result.append(row)
+                    if valid > limit:
+                        stride = (valid - 1 + limit - 2) // (limit - 1)
+                        result.clear()
+                        f.seek(0)
+                        index = 0
+                        for line in f:
+                            try:
+                                row = parse_row(line)
+                            except (ValueError, UnicodeError):
+                                continue
+                            if index % stride == 0 or index == valid - 1:
+                                result.append(row)
+                            index += 1
+                            if index == valid:
+                                break
+                if valid > limit:
                     warnings.append(f'{name}: 完整历史，共 {valid} 条；每 {stride} 条取一点，保留首末点（未平滑）')
                 if bad:
                     warnings.append(f'{name}: 跳过 {bad} 条不完整或损坏记录')
@@ -216,20 +229,46 @@ class Store:
 
     @staticmethod
     def evaluations(status, validation):
-        final = status.get('validation') or status.get('full_time_validation')
-        epoch = status.get('selected_epoch') or status.get('best_epoch')
-        step = status.get('selected_step') or status.get('best_step')
-        if epoch and step is None:
-            step = next((row.get('step') for row in reversed(validation) if row.get('epoch') == epoch), None)
-        if isinstance(final, dict) and step is None:
-            matches = [row.get('step') for row in validation if final and all(row.get(k) == v for k, v in final.items())]
-            if len(matches) == 1:
-                step = matches[0]
-        if not final and validation:
-            final, step = validation[-1], validation[-1].get('step')
-        return [dict(split=split, metrics=metrics, epoch=epoch, step=step)
-                for split, metrics in (('validation', final), ('test', status.get('test')))
-                if isinstance(metrics, dict) and metrics]
+        rows = {'validation': [], 'test': []}
+        for row in validation:
+            split = row.get('split')
+            if split in (None, '', 'validation', 'valid', 'val', 'dev', 'development'):
+                rows['validation'].append(row)
+            elif split == 'test':
+                rows['test'].append(row)
+
+        epoch = status.get('selected_epoch')
+        if epoch is None:
+            epoch = status.get('best_epoch')
+        selected = status.get('selected_step')
+        if selected is None:
+            selected = status.get('best_step')
+
+        result = []
+        for split, samples in rows.items():
+            final = status.get(split)
+            if split == 'validation' and not final:
+                final = status.get('full_time_validation')
+            step = status.get('test_step') if split == 'test' else selected
+            sample_epoch = epoch
+            if isinstance(final, dict) and final:
+                if step is None:
+                    matches = [r for r in samples if isinstance(r.get('metrics', r), dict)
+                               and all(r.get('metrics', r).get(k) == v for k, v in final.items())]
+                    if len(matches) == 1:
+                        step = matches[0].get('step')
+                        sample_epoch = matches[0].get('epoch', epoch)
+                if step is None and epoch is not None:
+                    step = next((r.get('step') for r in reversed(samples) if r.get('epoch') == epoch), None)
+                if step is None and split == 'test' and not samples:
+                    step = selected
+            elif samples:
+                sample = samples[-1]
+                final = sample.get('metrics', sample)
+                step, sample_epoch = sample.get('step'), sample.get('epoch')
+            if isinstance(final, dict) and final:
+                result.append(dict(split=split, metrics=final, epoch=sample_epoch, step=step))
+        return result
 
     def runs(self):
         result = []

@@ -74,8 +74,40 @@ class MonitorTests(unittest.TestCase):
         (self.run/'train.jsonl').write_text(
             ''.join(json.dumps({'step': s, 'loss': 1/s})+'\n' for s in range(1, 7))+'{"step":', encoding='utf-8')
         result = self.store.detail('pilot')
-        self.assertEqual([r['step'] for r in result['train']], [1, 3, 5, 6])
+        self.assertEqual([r['step'] for r in result['train']], list(range(1, 7)))
         self.assertTrue(any('跳过 1 条' in w for w in result['warnings']))
+
+    def test_training_sampling_boundary_and_peak(self):
+        for count in (3, 10000, 10001):
+            with self.subTest(count=count):
+                (self.run/'train.jsonl').write_text(''.join(
+                    json.dumps({'step': step, 'loss': 99 if step == 1 else 0})+'\n'
+                    for step in range(count)), encoding='utf-8')
+                detail = self.store.detail('pilot')
+                points = detail['train']
+                self.assertEqual((points[0]['step'], points[-1]['step']), (0, count-1))
+                self.assertLessEqual(len(points), 10000)
+                self.assertEqual(any('步' in w or '取一点' in w for w in detail['warnings']), count > 10000)
+                if count <= 10000:
+                    self.assertEqual(len(points), count)
+                    self.assertEqual(points[1]['loss'], 99)
+
+    def test_summary_keeps_validation_and_test_separate(self):
+        records = [{'step': 10, 'split': 'dev', 'metrics': {'acc': .8}},
+                   {'step': 11, 'split': 'test', 'metrics': {'acc': .2}}]
+        result = Store.evaluations({}, records)
+        self.assertEqual([(r['split'], r['step'], r['metrics']['acc']) for r in result],
+                         [('validation', 10, .8), ('test', 11, .2)])
+        self.assertEqual([r['split'] for r in Store.evaluations({}, records[1:])], ['test'])
+        receipt = {'selected_step': 10, 'validation': {'acc': .8}, 'test': {'acc': .2}}
+        self.assertEqual([r['step'] for r in Store.evaluations(receipt, records)], [10, 11])
+
+    def test_selected_zero_and_nested_metrics_match(self):
+        records = [{'step': 0, 'metrics': {'acc': .7}}, {'step': 1, 'metrics': {'acc': .8}}]
+        for status in ({'selected_step': 0, 'best_step': 1}, {}):
+            with self.subTest(status=status):
+                result = Store.evaluations(dict(status, validation={'acc': .7}), records)
+                self.assertEqual(result[0]['step'], 0)
 
     def test_continuation_uses_selected_source_step_instead_of_source_end(self):
         source = self.root/'source'
