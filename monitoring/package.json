@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "node build-icons.mjs"
+  },
+  "dependencies": {
+    "kubai-icons": "0.17.0"
+  }
+}

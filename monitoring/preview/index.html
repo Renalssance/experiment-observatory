@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>实验观测台</title>
+  <link rel="stylesheet" href="/preview.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/campaign.js"></script>
+  <script defer src="/app.js"></script>
+  <script defer src="/preview.js"></script>
+</head>
+<body>
+<!-- Kubai icons -->
+<!-- MIT License
+
+Copyright (c) 2026 Kubai087 and the Kubai Icons contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE. -->
+<svg aria-hidden="true" width="0" height="0" class="kubai-sprite"><defs>
+<symbol id="kubai-network" viewBox="0 0 24 24"><g data-l="all"><g data-l="links" data-vc="1"><path d="M12 7V11M7 15V13A2 2 0 0 1 9 11H15A2 2 0 0 1 17 13V15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="top" data-vc="0"><path d="M9 3.9C9 3.529 9 3.293 9.146 3.146C9.293 3 9.528 3 9.9 3L14.1 3C14.472 3 14.707 3 14.854 3.146C15 3.293 15 3.529 15 3.9L15 6.1C15 6.471 15 6.707 14.854 6.854C14.707 7 14.472 7 14.1 7L9.9 7C9.528 7 9.293 7 9.146 6.854C9 6.707 9 6.471 9 6.1Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="left" data-vc="2"><path d="M4 15.9C4 15.528 4 15.293 4.146 15.146C4.293 15 4.529 15 4.9 15L9.1 15C9.472 15 9.707 15 9.854 15.146C10 15.293 10 15.528 10 15.9L10 18.1C10 18.471 10 18.707 9.854 18.854C9.707 19 9.472 19 9.1 19L4.9 19C4.529 19 4.293 19 4.146 18.854C4 18.707 4 18.471 4 18.1Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="right" data-vc="2"><path d="M14 15.9C14 15.528 14 15.293 14.146 15.146C14.293 15 14.528 15 14.9 15L19.1 15C19.471 15 19.707 15 19.854 15.146C20 15.293 20 15.528 20 15.9L20 18.1C20 18.471 20 18.707 19.854 18.854C19.707 19 19.471 19 19.1 19L14.9 19C14.528 19 14.293 19 14.146 18.854C14 18.707 14 18.471 14 18.1Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-square-activity" viewBox="0 0 24 24"><g data-l="all"><g data-l="encl"><path d="M4 10.3C4 7.7 4 6.05 5.025 5.025C6.05 4 7.7 4 10.3 4L13.7 4C16.3 4 17.95 4 18.975 5.025C20 6.05 20 7.7 20 10.3L20 13.7C20 16.3 20 17.95 18.975 18.975C17.95 20 16.3 20 13.7 20L10.3 20C7.7 20 6.05 20 5.025 18.975C4 17.95 4 16.3 4 13.7Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="pulse"><path d="M4 12L7 12L9.5 4L14.5 20L17 12L20 12" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" pathLength="1" transform="translate(12 12) scale(0.5) translate(-12 -12)"/></g></g></symbol>
+<symbol id="kubai-clock" viewBox="0 0 24 24"><g data-l="all"><g data-l="face"><path d="M3 12A9 9 0 1 1 21 12A9 9 0 1 1 3 12Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="min"><path d="M12 12L12 7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="hour"><path d="M12 12L15.9 14.25" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-list" viewBox="0 0 24 24"><g data-l="all"><g data-l="p0"><path d="M3.24 5A1.76 1.76 0 1 1 6.76 5A1.76 1.76 0 1 1 3.24 5Z" fill="currentColor"/></g><g data-l="p1"><path d="M3.24 12A1.76 1.76 0 1 1 6.76 12A1.76 1.76 0 1 1 3.24 12Z" fill="currentColor"/></g><g data-l="p2"><path d="M3.24 19A1.76 1.76 0 1 1 6.76 19A1.76 1.76 0 1 1 3.24 19Z" fill="currentColor"/></g><g data-l="l0"><path d="M12 5L20 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="l1"><path d="M12 12L20 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="l2"><path d="M12 19L20 19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-archive" viewBox="0 0 24 24"><g data-l="all"><g data-l="box"><path d="M5 8V17.5A2.5 2.5 0 0 0 7.5 20H16.5A2.5 2.5 0 0 0 19 17.5V8" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="slot"><path d="M10 13L14 13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g><g data-l="lid"><path d="M4 6C4 5.321 4 4.732 4.366 4.366C4.732 4 5.321 4 6 4L18 4C18.679 4 19.268 4 19.634 4.366C20 4.732 20 5.321 20 6L20 6C20 6.679 20 7.268 19.634 7.634C19.268 8 18.679 8 18 8L6 8C5.321 8 4.732 8 4.366 7.634C4 7.268 4 6.679 4 6Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-plus" viewBox="0 0 24 24"><g data-l="all"><g data-l="plus"><path d="M12 4L12 20M4 12L20 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-minus" viewBox="0 0 24 24"><g data-l="all"><g data-l="minus"><path d="M4 12L20 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-arrow-right" viewBox="0 0 24 24"><g data-l="all"><g data-l="arrow"><path d="M3.3 12L19.3 12M14.3 7L19.3 12L14.3 17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-arrow-up-right" viewBox="0 0 24 24"><g data-l="all"><g data-l="arrow"><path d="M5.686 18.314L17 7M9.929 7L17 7L17 14.071" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-arrow-down" viewBox="0 0 24 24"><g data-l="all"><g data-l="arrow"><path d="M12 3.3L12 19.3M17 14.3L12 19.3L7 14.3" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+<symbol id="kubai-chevron-right" viewBox="0 0 24 24"><g data-l="all"><g data-l="chev"><path d="M9.5 18L15.5 12L9.5 6" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" pathLength="1"/></g></g></symbol>
+</defs></svg>
+<!-- End Kubai icons -->
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-inner">
+        <a class="brand" href="/lineage">
+          <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 24 16 7l10 17M10 18h12M16 7v17"/><circle cx="16" cy="7" r="2"/><circle cx="6" cy="24" r="2"/><circle cx="26" cy="24" r="2"/></svg></span>
+          <span>实验观测台</span>
+        </a>
+        <nav class="workspace-nav" aria-label="观测台导航">
+          <a href="/lineage" data-nav="lineage"><svg aria-hidden="true"><use href="#kubai-network"/></svg><span>实验血缘</span></a>
+          <a href="/runs" data-nav="runs"><svg aria-hidden="true"><use href="#kubai-square-activity"/></svg><span>运行监控</span></a>
+          <a href="/recent" data-nav="recent"><svg aria-hidden="true"><use href="#kubai-clock"/></svg><span>最近更新</span></a>
+          <a href="/roadmap" data-nav="roadmap"><svg aria-hidden="true"><use href="#kubai-list"/></svg><span>研究路线</span></a>
+          <a href="/history" data-nav="history"><svg aria-hidden="true"><use href="#kubai-archive"/></svg><span>实验档案</span></a>
+        </nav>
+        <span class="preview-note"><span></span>$source_label</span>
+      </div>
+    </aside>
+    <main id="view" class="frame"></main>
+    <template id="runtime-template">$runtime_template</template>
+  </div>
+</body>
+</html>

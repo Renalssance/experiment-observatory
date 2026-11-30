@@ -1,0 +1,251 @@
+"""Bounded, read-only adapter for experiment results and telemetry."""
+from collections import deque
+import json
+import math
+from pathlib import Path, PurePosixPath
+from threading import Lock
+import time
+
+
+def strict_json(text):
+    def reject(value):
+        raise ValueError('non-finite JSON: '+value)
+    def parse_float(value):
+        number = float(value)
+        return number if math.isfinite(number) else reject(value)
+
+    return json.loads(text, parse_constant=reject, parse_float=parse_float)
+
+
+class Store:
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.train_cache = {}
+        self.cache_lock = Lock()
+
+    def run_path(self, name):
+        if not name or name in ('.', '..') or any(c in name for c in '/\\:'):
+            raise ValueError('Invalid run id')
+        path = (self.root/name).resolve()
+        if path.parent != self.root or not path.is_dir():
+            raise ValueError('Unknown run')
+        return path
+
+    def file(self, directory, name):
+        path = (directory/name).resolve()
+        if path.parent != directory:
+            raise ValueError('File outside run')
+        return path
+
+    def read(self, directory, name, warnings):
+        try:
+            path = self.file(directory, name)
+            if not path.exists():
+                return {}
+            if path.stat().st_size > 2_000_000:
+                raise ValueError('Metadata exceeds 2 MB')
+            data = strict_json(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict):
+                raise ValueError('Expected object')
+            return data
+        except (OSError, ValueError) as exc:
+            warnings.append(f'{name}: {exc}')
+            return {}
+
+    def lines(self, directory, name, warnings):
+        try:
+            path = self.file(directory, name)
+            if not path.exists():
+                return []
+            if name == 'train.jsonl':
+                stat = path.stat()
+                fingerprint = (stat.st_mtime_ns, stat.st_size)
+                with self.cache_lock:
+                    cached = self.train_cache.get(path)
+                if cached and cached[0] == fingerprint:
+                    warnings.extend(cached[2])
+                    return cached[1]
+                start = len(warnings)
+                # Sample the entire history, not just the tail. Two streaming
+                # passes keep memory bounded even beyond the former 8 MB cap.
+                with path.open('rb') as f:
+                    count = sum(1 for _ in f)
+                    f.seek(0)
+                    stride = max(2, (count + 9999) // 10000)
+                    result, bad, valid = [], 0, 0
+                    last = None
+                    for index, line in enumerate(f):
+                        if index >= count:
+                            break  # A stable prefix while the trainer appends.
+                        try:
+                            row = strict_json(line)
+                            if not isinstance(row, dict):
+                                raise ValueError('Expected object')
+                            if valid % stride == 0:
+                                result.append(row)
+                            last = row
+                            valid += 1
+                        except (ValueError, UnicodeError):
+                            bad += 1
+                    if last is not None and (valid - 1) % stride != 0:
+                        result.append(last)
+                if valid > 1:
+                    warnings.append(f'{name}: 完整历史，共 {valid} 条；每 {stride} 条取一点，保留首末点（未平滑）')
+                if bad:
+                    warnings.append(f'{name}: 跳过 {bad} 条不完整或损坏记录')
+                with self.cache_lock:
+                    if len(self.train_cache) >= 12:
+                        self.train_cache.pop(next(iter(self.train_cache)))
+                    self.train_cache[path] = (fingerprint, result, warnings[start:])
+                return result
+            # Bound both I/O and returned points for long-running experiments.
+            with path.open('rb') as f:
+                size = path.stat().st_size
+                if size > 8_000_000:
+                    f.seek(size-8_000_000)
+                    f.readline()
+                    warnings.append(f'{name}: 仅展示末尾 8 MB')
+                raw = f.read(8_000_000)
+            lines = raw.splitlines(keepends=True)
+            if len(lines) > 5000:
+                warnings.append(f'{name}: 仅展示最近 5000 条')
+            result = []
+            bad = 0
+            for line in deque(lines, maxlen=5000):
+                try:
+                    row = strict_json(line)
+                    if not isinstance(row, dict):
+                        raise ValueError('Expected object')
+                    result.append(row)
+                except (ValueError, UnicodeError):
+                    bad += 1
+            if bad:
+                warnings.append(f'{name}: 跳过 {bad} 条不完整或损坏记录')
+            return result
+        except (OSError, ValueError) as exc:
+            warnings.append(f'{name}: {exc}')
+            return []
+
+    def detail(self, name, series=True, *, include_source=True):
+        directory = self.run_path(name)
+        warnings = []
+        status = self.read(directory, 'status.json', warnings)
+        monitor = self.read(directory, 'monitor.json', warnings)
+        metadata = self.read(directory, 'run.json', warnings)
+        source = self.read(directory, 'observatory-import.json', warnings)
+        state = monitor.get('status', status.get('status', metadata.get('status', metadata.get('state', 'UNCONFIRMED'))))
+        if state == 'RUNNING':
+            heartbeat = monitor.get('heartbeat')
+            state = ('RUNNING' if time.time()-heartbeat <= 120 else 'STALE') if isinstance(heartbeat, (float, int)) else 'UNCONFIRMED'
+        result = dict(id=name, state=state, status=status, monitor=monitor,
+                       host=metadata.get('host') or source.get('host') or monitor.get('host'),
+                       config=monitor.get('config') or status.get('config') or metadata.get('config') or {}, warnings=warnings,
+                      modified=directory.stat().st_mtime)
+        if not series:
+            result['revision'] = []
+            for filename in ('status.json', 'monitor.json', 'train.jsonl', 'val.jsonl', 'telemetry.jsonl'):
+                try:
+                    stat = self.file(directory, filename).stat()
+                except (OSError, ValueError):
+                    continue
+                result['revision'].append(f'{filename}:{stat.st_mtime_ns}:{stat.st_size}')
+        result['artifacts'] = []
+        for path in sorted(directory.iterdir()):
+            try:
+                self.artifact(name, path.name)
+                result['artifacts'].append(path.name)
+            except ValueError:
+                pass
+        if series:
+            for key, filename in [('train', 'train.jsonl'), ('val', 'val.jsonl'), ('telemetry', 'telemetry.jsonl')]:
+                result[key] = self.lines(directory, filename, warnings)
+            session = monitor.get('session')
+            if session:
+                result['telemetry'] = [r for r in result['telemetry'] if r.get('session') == session]
+            result['evaluations'] = self.evaluations(status, result['val'])
+            if include_source:
+                continuation = self.continuation(name, metadata, result['config'])
+                if continuation:
+                    result['continuation'] = continuation
+            if status.get('selected_epoch') and (directory/'SHA256_inventory.json').is_file():
+                try:
+                    inventory = strict_json(self.file(directory, 'SHA256_inventory.json').read_text(encoding='utf-8'))
+                    best = next((item for item in inventory if isinstance(item, dict)
+                                 and str(item.get('path', '')).endswith('/best.pt')), None)
+                    if best:
+                        result['checkpoint'] = {'name': 'best.pt', 'sha': best.get('sha256')}
+                except (OSError, ValueError, TypeError):
+                    warnings.append('无法读取选中检查点摘要')
+        return result
+
+    def continuation(self, name, metadata, config):
+        source = metadata.get('resume_from')
+        if isinstance(source, dict):
+            source_id = source.get('run_id')
+            step = source.get('step')
+            checkpoint = source.get('checkpoint')
+            if type(step) is not int or step <= 0:
+                return None
+        else:
+            checkpoint_path = config.get('init_task_checkpoint') if isinstance(config, dict) else None
+            if not isinstance(checkpoint_path, str):
+                return None
+            parts = PurePosixPath(checkpoint_path.replace('\\', '/')).parts
+            if len(parts) < 3 or parts[-3] != 'results' or parts[-1] not in ('best.pt', 'final.pt'):
+                return None
+            source_id, checkpoint = parts[-2:]
+            step = None
+        if not isinstance(source_id, str) or source_id == name:
+            return None
+        try:
+            prior = self.detail(source_id, include_source=False)
+        except (OSError, ValueError):
+            return None
+        if step is None and checkpoint == 'best.pt':
+            receipt = prior['status']
+            if receipt.get('validation') or receipt.get('selected_step') or receipt.get('best_step'):
+                step = next((row['step'] for row in prior['evaluations'] if row['split'] == 'validation'), None)
+        if step is None and checkpoint == 'final.pt':
+            step = prior['status'].get('steps', prior['status'].get('step'))
+        if type(step) is not int or step <= 0:
+            return None
+        def through(rows):
+            return [row for row in rows if type(row.get('step')) is int and row['step'] <= step]
+        return dict(run_id=source_id, checkpoint=checkpoint, step=step,
+                    train=through(prior['train']), val=through(prior['val']))
+
+    @staticmethod
+    def evaluations(status, validation):
+        final = status.get('validation') or status.get('full_time_validation')
+        epoch = status.get('selected_epoch') or status.get('best_epoch')
+        step = status.get('selected_step') or status.get('best_step')
+        if epoch and step is None:
+            step = next((row.get('step') for row in reversed(validation) if row.get('epoch') == epoch), None)
+        if isinstance(final, dict) and step is None:
+            matches = [row.get('step') for row in validation if final and all(row.get(k) == v for k, v in final.items())]
+            if len(matches) == 1:
+                step = matches[0]
+        if not final and validation:
+            final, step = validation[-1], validation[-1].get('step')
+        return [dict(split=split, metrics=metrics, epoch=epoch, step=step)
+                for split, metrics in (('validation', final), ('test', status.get('test')))
+                if isinstance(metrics, dict) and metrics]
+
+    def runs(self):
+        result = []
+        for path in self.root.iterdir():
+            if path.is_dir() and any((path/name).is_file() for name in
+                                     ('run.json', 'status.json', 'monitor.json', 'train.jsonl', 'val.jsonl')):
+                try:
+                    result.append(self.detail(path.name, series=False))
+                except (OSError, ValueError):
+                    continue
+        return sorted(result, key=lambda r: r['modified'], reverse=True)
+
+    def artifact(self, run, name):
+        if '/' in name or '\\' in name or Path(name).suffix.lower() not in ('.png', '.jpg', '.jpeg'):
+            raise ValueError('Only run images are served')
+        path = self.file(self.run_path(run), name)
+        if not path.is_file() or path.stat().st_size > 20_000_000:
+            raise ValueError('Image unavailable')
+        return path

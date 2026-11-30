@@ -1,0 +1,87 @@
+<div class="runtime-view">
+  <header class="section-head workspace-heading">
+    <h1 class="page-title">运行监控</h1>
+    <div class="runtime-controls">
+      <span id="connection" class="muted">正在连接</span>
+      <label class="control"><input id="auto" type="checkbox" checked> 自动更新 · 3 秒</label>
+      <button id="refresh" class="button" type="button">刷新</button>
+    </div>
+  </header>
+
+  <div class="workspace-split">
+    <aside class="sheet workspace-index runtime-index" aria-labelledby="run-list-title">
+      <div class="workspace-index-head"><h2 id="run-list-title">运行记录</h2><span id="count" class="muted">—</span></div>
+      <div class="runtime-filter">
+        <input id="search" aria-label="筛选运行记录" placeholder="搜索运行记录" type="search">
+      </div>
+      <div id="runtime-undo" class="runtime-undo" hidden><span id="deleted-record" role="status"></span><button id="undo-delete" type="button">撤销删除</button></div>
+      <div id="runs" role="group" aria-label="运行列表"></div>
+    </aside>
+
+    <div class="runtime-board">
+      <header id="run-heading" class="runtime-run-heading" hidden>
+        <div><h2 id="title"></h2><p id="record-meta" class="muted"></p><p id="subtitle" class="muted"></p>
+          <div class="runtime-links"><a id="run-detail-link">实验详情 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a><a id="run-archive-link">实验档案 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a></div>
+        </div>
+        <span id="state" class="badge">—</span>
+      </header>
+      <div id="notice" class="runtime-notice" role="status"></div>
+      <div id="warnings" class="runtime-notice" role="status"></div>
+
+      <p id="empty-run" class="muted" role="status">正在读取运行记录</p>
+      <div id="campaign" hidden></div>
+      <div id="baseline" class="runtime-panels" hidden>
+        <section class="runtime-stats" aria-label="实验摘要">
+          <article class="sheet"><h3>验证指标</h3><strong id="miou">—</strong><small id="miou-note"></small></article>
+          <article class="sheet" id="test-card" hidden><h3>测试指标</h3><strong id="test-miou">—</strong><small id="test-note"></small></article>
+          <article class="sheet"><h3>验证像素精度</h3><strong id="accuracy">—</strong><small>按运行记录口径</small></article>
+          <article class="sheet"><h3 id="baseline-progress-label">训练进度</h3><strong id="baseline-progress">—</strong><small id="phase">—</small></article>
+          <article class="sheet"><h3>训练进程显存</h3><strong id="memory">—</strong><small id="memory-note">—</small></article>
+        </section>
+
+        <nav class="runtime-tabs" aria-label="查看内容">
+          <button type="button" class="active" data-tab="metrics" aria-pressed="true" aria-controls="metrics">指标曲线</button>
+          <button type="button" data-tab="images" aria-pressed="false" aria-controls="images">运行图件</button>
+          <button type="button" data-tab="config" aria-pressed="false" aria-controls="config">配置与记录</button>
+        </nav>
+
+        <section id="metrics" class="tab-panel runtime-panels">
+          <div class="chart-layout">
+            <article class="sheet chart-panel">
+              <div class="chart-panel-head"><h3>训练损失</h3><span>每步记录的优化目标</span></div>
+              <div id="loss-chart" class="chart"></div><small id="sampling-note" class="muted"></small>
+            </article>
+            <article class="sheet chart-panel">
+              <div class="chart-panel-head"><h3>验证指标</h3><span>%</span></div>
+              <div id="iou-chart" class="chart"></div>
+            </article>
+          </div>
+          <p id="missing-metrics" class="muted" hidden></p><div id="extra-metrics" class="chart-layout"></div>
+          <article class="sheet chart-panel">
+            <div class="chart-panel-head"><h3>每类 IoU</h3><span>当前选中实验</span></div>
+            <div id="class-bars"></div>
+          </article>
+          <article class="sheet chart-panel">
+            <div class="chart-panel-head"><h3>显存记录</h3><span>GiB · PyTorch 当前分配量</span></div>
+            <div id="memory-chart" class="chart"></div>
+          </article>
+        </section>
+
+        <section id="images" class="tab-panel" hidden>
+          <div id="gallery" class="runtime-panels"></div>
+        </section>
+        <section id="config" class="tab-panel runtime-panels" hidden>
+          <article class="sheet runtime-panel">
+            <h3>运行配置</h3>
+            <div class="table-wrap" tabindex="0" role="region" aria-label="运行参数"><table id="config-table"></table></div>
+          </article>
+          <article class="sheet runtime-panel">
+            <h3>评估记录</h3>
+            <p class="muted">评估和训练进度显示本次运行步数。有可核对的继承记录时，训练和验证曲线使用累计步数。</p>
+            <pre id="receipt"></pre>
+          </article>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
