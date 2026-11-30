@@ -2,9 +2,9 @@
 from threading import Lock
 from urllib.parse import quote, urlencode
 
-from .history import url as archive_url
-from .recorder import atomic_json
-from .store import strict_json
+from history import url as archive_url
+from recorder import atomic_json
+from store import strict_json
 
 
 class RuntimeRecords:

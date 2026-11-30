@@ -13,11 +13,11 @@ from string import Template
 from threading import Event, Thread
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
-from .store import Store
-from .history import archive_content, catalog, is_asset, publication_updates, url as archive_url
-from .live import LiveExperiment
-from .runtime import RuntimeRecords
-from .experiments import Experiments, RevisionConflict
+from store import Store
+from history import archive_content, catalog, is_asset, publication_updates, url as archive_url
+from live import LiveExperiment
+from runtime import RuntimeRecords
+from experiments import Experiments, RevisionConflict
 
 
 MONITOR_DIR = Path(__file__).parent
@@ -234,7 +234,7 @@ def main():
         if args.demo:
             if args.studies:
                 parser.error('--demo supplies its own study directory')
-            from .demo import populate
+            from demo import populate
             folder = Path(resources.enter_context(TemporaryDirectory(prefix='experiment-demo-')))
             args.root, args.studies = populate(folder)
         store = Store(args.root)

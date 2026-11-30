@@ -10,9 +10,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from pathlib import Path
 
-from monitoring.store import Store
-from monitoring.recorder import Recorder
-from monitoring.server import make_handler
+from store import Store
+from recorder import Recorder
+from server import make_handler
 
 
 class MonitorTests(unittest.TestCase):
@@ -246,7 +246,7 @@ class MonitorTests(unittest.TestCase):
         self.check_http(Store(results), check)
 
     def test_live_wrong_shape_preserves_last_valid_curve(self):
-        from monitoring.live import LiveExperiment
+        from live import LiveExperiment
 
         live = LiveExperiment(self.root)
         snapshot = {'status': {'phase': 'TRAIN'}, 'running': True,
@@ -259,7 +259,7 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(live.snapshot['sync_error'])
 
     def test_live_snapshot_updates_and_retains_record_on_ssh_failure(self):
-        from monitoring.live import LiveExperiment
+        from live import LiveExperiment
 
         live = LiveExperiment(self.root)
         first = {'status': {'phase': 'TRAIN', 'epoch': 1, 'batch': 33}, 'running': True, 'curves': {}}
@@ -281,7 +281,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(restored['status'], second['status'])
 
     def test_study_updates_use_reports_and_result_files(self):
-        from monitoring.history import catalog, publication_updates
+        from history import catalog, publication_updates
 
         study = self.root / 'example-20261125'
         study.mkdir()

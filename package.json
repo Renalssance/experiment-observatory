@@ -1,4 +1,5 @@
 {
+  "name": "experiment-observatory",
   "private": true,
   "scripts": {
     "build": "node build-icons.mjs"

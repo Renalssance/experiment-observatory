@@ -4,8 +4,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from .recorder import atomic_json
-from .store import strict_json
+from recorder import atomic_json
+from store import strict_json
 
 
 POLL_SECONDS = 12

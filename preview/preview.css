@@ -192,7 +192,6 @@ tbody tr:last-child > * { border-bottom: 0; }
 .results-list { display: grid; gap: 11px; }
 .result-card { display: grid; grid-template-columns: 130px minmax(0, 1fr) minmax(240px, .7fr); align-items: start; gap: 19px; padding: 19px 21px; }
 .result-card time { color: var(--muted); font-size: 12px; }
-.result-card h2 { font-size: 18px; }
 .result-card p { margin-top: 4px; color: var(--muted); }
 .result-card .result-metric { text-align: right; }
 .metric-number { display: block; font: 680 23px/1.3 var(--heading); font-variant-numeric: tabular-nums; letter-spacing: -.025em; color: var(--text); }
@@ -270,7 +269,7 @@ dialog::backdrop { background: #24273670; }
 .editor textarea, .editor select { border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; background: var(--card); color: var(--text); resize: vertical; }
 .editor-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
-.workspace-heading { align-items: center; margin-bottom: 15px; }
+.workspace-heading { min-height: 48px; align-items: center; margin-bottom: 15px; }
 .workspace-split { display: grid; grid-template-columns: clamp(210px, 22vw, 285px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .workspace-index { position: sticky; top: 26px; max-height: calc(100svh - 52px); display: flex; flex-direction: column; }
 .workspace-index-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
@@ -406,7 +405,6 @@ dialog::backdrop { background: #24273670; }
   .catalog-table .question-row th { padding: 14px 13px 3px; }
 }
 
-.workspace-heading { min-height: 48px; align-items: center; }
 .archive-attachments h3 { margin-bottom: 5px; font-size: 14px; }
 .archive-attachments p + p { margin-top: 4px; }
 
