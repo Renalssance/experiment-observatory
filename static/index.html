@@ -20,7 +20,11 @@
 
     <div class="runtime-board">
       <header id="run-heading" class="runtime-run-heading" hidden>
-        <div><h2 id="title"></h2><p id="record-meta" class="muted"></p><p id="subtitle" class="muted"></p>
+        <div><h2 id="title"></h2>
+          <div class="run-metadata">
+            <dl id="record-meta" aria-label="运行信息"></dl>
+            <dl id="subtitle" aria-label="执行信息"></dl>
+          </div>
           <div class="runtime-links"><a id="run-detail-link">实验详情 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a><a id="run-archive-link">实验档案 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a></div>
         </div>
         <span id="state" class="badge">—</span>

@@ -9,7 +9,7 @@ function chartYScale(points) {
 
 function mountRuntime(root, runId, studyId) {
   const $ = id => root.querySelector(`#${id}`);
-  const colors = ['var(--accent)', 'var(--orange)', 'var(--green)'];
+  const colors = ['var(--accent)', 'var(--steel)', 'var(--sage)'];
   const labels = {RUNNING:'运行中',COMPLETED:'已完成',PASS:'检查通过',FAILED:'失败',TIME_LIMIT:'达到时间上限',STOPPED:'已停止',STALE:'心跳超时 · 待确认',UNCONFIRMED:'旧记录 · 状态待确认'};
   const phases = {preparing:'准备数据',loading_model:'加载模型',forward:'前向检查',training:'训练',validation:'验证',final_evaluation:'最终评估',exporting:'保存预测',finished:'已结束'};
   const recordClock = new Intl.DateTimeFormat('zh-CN', {
@@ -149,7 +149,13 @@ function mountRuntime(root, runId, studyId) {
   }
   function renderBaseline(d) {
     const s=d.status,m=d.monitor,c=d.config;
-    $('subtitle').textContent=`${c.mode||s.mode||'实验'} / ${c.device||'设备未记录'} · ${d.host?d.host+' · ':''}${s.scope||'运行记录'}`;
+    const scope = s.scope || c.scope;
+    metadata('subtitle', [
+      ['mode', '运行模式', c.mode || s.mode || '实验'],
+      ['gpu', /nvidia|cuda|geforce|radeon/i.test(c.device || '') ? 'GPU' : '设备', c.device || '设备未记录'],
+      ['host', '主机', d.host],
+      ['tuning', scope === 'full-finetune' ? '微调方式' : '运行范围', scope || '运行记录'],
+    ]);
     $('notice').textContent=d.state==='UNCONFIRMED'?'该旧记录没有进程心跳，不能据此判定任务仍在运行。':d.state==='STALE'?'超过 120 秒没有收到心跳。可能是进程结束或连接问题，请检查服务器。':s.error?`${s.error_type||'错误'}: ${s.error}`:'';
     if(d.continuation){
       const source=d.continuation;
@@ -290,10 +296,23 @@ function mountRuntime(root, runId, studyId) {
     }));
     $('receipt').textContent=JSON.stringify(s,null,2);
   }
+  function metadata(id, fields) {
+    const pills = fields.filter(([, , value]) => value != null && value !== '').map(([kind, label, value]) => {
+      const pill = el('div', 'run-pill');
+      pill.dataset.kind = kind;
+      pill.append(el('dt', '', label), el('dd', '', value));
+      return pill;
+    });
+    $(id).replaceChildren(...pills);
+  }
+
   function heading(record, text = labels[record.state] || record.state) {
     $('title').textContent = record.kind === 'campaign' ? `${record.name} · 组合汇总` : record.name;
-    $('record-meta').textContent = [record.kind === 'campaign' ? '组合汇总 ID' : '单次运行 ID', record.id, record.study_id !== record.id && `所属实验 · ${record.study_name || record.study_id}`,
-      timestamp(record)].filter(Boolean).join(' · ');
+    metadata('record-meta', [
+      ['id', record.kind === 'campaign' ? '组合汇总 ID' : '运行 ID', record.id],
+      ['study', '所属实验', record.study_id !== record.id ? record.study_name || record.study_id : null],
+      ['time', (record.time_label || '记录') + '时间', finite(record.time) ? recordClock.format(record.time * 1000) : null],
+    ]);
     $('state').dataset.state = record.state;
     $('state').textContent = text;
     $('state').className = 'badge' + (record.state === 'FAILED' ? ' fail' :
@@ -326,7 +345,7 @@ function mountRuntime(root, runId, studyId) {
       $('campaign').hidden = record.kind === 'baseline';
       if (record.kind === 'campaign') {
         heading(record, campaignView.status(data));
-        $('subtitle').textContent = '按组汇总训练进度与轮末评估';
+        metadata('subtitle', [['mode', '汇总内容', '按组汇总训练进度与轮末评估']]);
         $('warnings').textContent = '';
         const markup = campaignView.details(data);
         if ($('campaign').liveMarkup !== markup) {
@@ -337,7 +356,7 @@ function mountRuntime(root, runId, studyId) {
         const run = data.runs.find(item => item.id === record.id);
         if (!run) throw new Error('该运行暂未提供可读取的记录');
         heading({...record, state:run.state});
-        $('subtitle').textContent = run.host || '执行主机未记录';
+        metadata('subtitle', [['host', '主机', run.host || '执行主机未记录']]);
         $('warnings').textContent = '';
         $('campaign').liveMarkup = '';
         $('campaign').innerHTML = campaignView.results([run], false);

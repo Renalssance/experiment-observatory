@@ -56,7 +56,9 @@ test('comparison legends use the plotted group colors and statuses retain their 
   const helpers = script.slice(0, script.indexOf("document.addEventListener('click'"));
   const ctx = vm.createContext({document: {getElementById() {}}});
   vm.runInContext(helpers, ctx);
-  assert.match(vm.runInContext("legend(['no_ib','full_ib'])", ctx), /stroke="var\(--orange\)"/);
+  const legend = vm.runInContext("legend(['no_ib','full_ib'])", ctx);
+  assert.match(legend, /data-group="no_ib"[^<]*><svg[^>]*><path[^>]*stroke="var\(--steel\)"/);
+  assert.match(legend, /data-group="full_ib"[^<]*><svg[^>]*><path[^>]*stroke="var\(--accent\)"/);
   assert.match(vm.runInContext("statusBadge('FAILED')", ctx), /data-state="FAILED".*失败/);
   const summary = vm.runInContext("metricSummary({metric:33.28,metric_label:'P95 (ms)',metric_source:{group:'batch',state:'FAILED',step:50}})", ctx);
   for (const expected of ['33.28','P95 (ms)','batch','失败','第 50 步']) assert.ok(summary.includes(expected));

@@ -12,7 +12,7 @@
 .runtime-filter input {
   width: 100%;
   padding: 7px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent; box-shadow: var(--card-shadow);
   border-radius: 8px;
   background: var(--surface);
   font-size: 13px;
@@ -30,7 +30,7 @@
 .run-group-heading::-webkit-details-marker { display: none; }
 .run-chevron { width: 9px; height: 9px; flex: none; }
 .run-group[open] > .run-group-heading .run-chevron { transform: rotate(90deg); }
-.run-group-heading:hover { background: var(--surface); }
+.run-group-heading:hover { background: var(--hover); }
 .run-group.current > .run-group-heading { background: var(--accent-soft); color: var(--accent-text); }
 .run-group-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 650; overflow-wrap: anywhere; }
 .run-group-count { flex: none; color: var(--muted); font-size: 11px; }
@@ -45,7 +45,8 @@
   border-radius: 7px;
 }
 .run + .run { margin-top: 2px; }
-.run:hover, .run.selected { background: var(--accent-soft); }
+.run:hover { background: var(--hover); }
+.run.selected { background: var(--accent-soft); }
 .run.selected { border-left-color: var(--accent); }
 .run-select {
   flex: 1;
@@ -70,7 +71,7 @@
   color: var(--muted);
   font-size: 11px;
 }
-.run-delete:hover { background: #fbedef; color: #a3314c; }
+.run-delete:hover { background: var(--hover); color: var(--failure); }
 .runtime-undo:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 .runtime-undo { margin: 4px 12px; color: var(--muted); font-size: 12px; }
 .runtime-undo button, .runtime-links a { color: var(--accent-text); }
@@ -90,9 +91,9 @@
   color: var(--accent-text);
   font-size: 12px;
 }
-.badge.warn { background: #fff3e5; color: var(--orange); }
-.badge.fail { background: #fbedef; color: #a3314c; }
-.runtime-notice { padding: 8px 11px; border-left: 2px solid var(--orange); background: var(--card); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.badge.warn { background: var(--hover); color: var(--warning-ink); }
+.badge.fail { background: #FAECE5; color: var(--failure); }
+.runtime-notice { padding: 8px 11px; border-left: 2px solid var(--warning-ink); background: var(--card); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .runtime-notice:empty { display: none; }
 
 .runtime-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
@@ -109,7 +110,8 @@
 
 .runtime-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
 .runtime-tabs button { padding: 5px 9px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; }
-.runtime-tabs button:hover, .runtime-tabs .active { background: var(--accent-soft); color: var(--accent-text); }
+.runtime-tabs button:hover { background: var(--hover); }
+.runtime-tabs .active { background: var(--accent-soft); color: var(--accent-text); }
 .runtime-tabs .active { font-weight: 650; }
 .runtime-panels:not([hidden]) { display: grid; gap: 12px; }
 .runtime-panel { min-width: 0; padding: 15px; }
@@ -117,13 +119,13 @@
 
 .chart svg { display: block; width: 100%; height: auto; }
 .chart text { fill: var(--muted); font: 10px var(--mono); }
-.chart .grid { stroke: #e5ebee; }
+.chart .grid { stroke: var(--line); }
 .chart .trace { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .chart .legend { margin-top: 5px; overflow-wrap: anywhere; }
 .chart .legend span { min-width: 0; }
 .chart .legend i { flex: none; }
-.chart .legend .color-1 { background: var(--orange); }
-.chart .legend .color-2 { background: var(--green); }
+.chart .legend .color-1 { background: var(--steel); }
+.chart .legend .color-2 { background: var(--sage); }
 .classes { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 8px 13px; margin-top: 8px; }
 .class-item { display: flex; justify-content: space-between; gap: 4px; padding: 7px 0; border-top: 1px solid var(--line); font: 11px/1.5 var(--mono); }
 .class-item b { color: var(--accent-text); font-weight: 600; }
@@ -152,4 +154,33 @@
 #sampling-note:empty, #extra-metrics:empty { display: none; }
 #missing-metrics { font-size: 12px; }
 
-.badge[data-state="COMPLETED"], .badge[data-state="PASS"] { background: #e5f2ea; color: var(--green); }
+.badge[data-state="COMPLETED"], .badge[data-state="PASS"] { background: #e5f2ea; color: var(--success-ink); }
+
+.runtime-stats strong { color: var(--accent); }
+
+/* 运行标题区采用样例页确认的紧凑双行胶囊。 */
+.runtime-run-heading > div { min-width: 0; max-width: 100%; }
+.run-metadata { display: grid; gap: 4px; margin-top: 3px; color: var(--text); }
+.run-metadata dl { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; }
+.run-metadata dl:empty { display: none; }
+.run-pill {
+  display: grid;
+  align-content: center;
+  gap: 1px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 14px;
+  border-radius: 100px;
+  box-shadow: 0 1px 4px rgb(68 59 42 / 6%);
+  text-align: left;
+}
+.run-pill dt { font-size: 12px; font-weight: 600; line-height: 1.2; }
+.run-pill dd { margin: 0; font-size: 10px; font-weight: 400; line-height: 1.25; overflow-wrap: anywhere; }
+.run-pill[data-kind="id"] { background: #e7eef6; }
+.run-pill[data-kind="id"] dd { font-family: Consolas, monospace; }
+.run-pill[data-kind="study"] { background: #e8f1e9; }
+.run-pill[data-kind="time"] { background: #f6eed9; }
+.run-pill[data-kind="mode"] { background: #e9eff1; }
+.run-pill[data-kind="gpu"] { background: #f6e9e2; }
+.run-pill[data-kind="host"] { background: #eeece8; }
+.run-pill[data-kind="tuning"] { background: #eff0e4; }

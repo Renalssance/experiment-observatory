@@ -4,7 +4,7 @@ const campaignView = (() => {
   const int = new Intl.NumberFormat('zh-CN');
   const score = value => `${value.toFixed(2)}%`;
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const liveGroups = {uniform: {label: '均匀选点', color: 'var(--green)'}, no_ib: {label: '学习无 IB', color: 'var(--accent)'}, full_ib: {label: '完整 IB', color: 'var(--orange)'}};
+  const liveGroups = {uniform: {label: '均匀选点', color: 'var(--sage)'}, no_ib: {label: '学习无 IB', color: 'var(--steel)'}, full_ib: {label: '完整 IB', color: 'var(--accent)'}};
   const liveClock = new Intl.DateTimeFormat('zh-CN', {
     timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit',
   });
@@ -45,7 +45,7 @@ const campaignView = (() => {
       const focus = group === control;
       const counts = small ? '' : points.filter((p, i) => p[2] && p[2] < 3 && p[2] !== points[i - 1]?.[2]).map(([step, value, n]) => `<circle cx="${x(step)}" cy="${y(value)}" r="2.7" fill="${color}"><title>${int.format(step)} 步 · ${n} 个种子</title></circle><text x="${x(step) + 4}" y="${y(value) + (group === 'no_ib' ? 13 : -6)}" class="series-label" data-group="${group}">n=${n}</text>`).join('');
       const markers = showPoints ? points.map(([step, value]) => `<circle cx="${x(step)}" cy="${y(value)}" r="2.5" fill="${color}"><title>${palette[group].label} · ${int.format(step)} 步 · ${percent ? score(value) : value.toFixed(4)}</title></circle>`).join('') : '';
-      return `<polyline class="graph-line" points="${pointsText}" stroke="${color}" stroke-width="${focus ? 2.5 : 1.5}"></polyline>${counts}${markers}`;
+      return `<polyline class="graph-line" data-group="${group}" points="${pointsText}" stroke="${color}" stroke-width="${focus ? 2.5 : 1.5}"></polyline>${counts}${markers}`;
     }).join('');
     return `<svg class="plot" viewBox="0 0 ${w} ${h}" role="img" aria-label="${escape(name)}">${ticks}${ticksX}${separator}${graph}${small ? '' : `<text x="${right}" y="${h - 4}" text-anchor="end">累计步数</text>`}</svg>`;
   }
@@ -73,7 +73,7 @@ const campaignView = (() => {
     const epochsPerGroup = plannedEpochs(snapshot);
     const groupSteps = stepsPerEpoch * epochsPerGroup;
     const palette = Object.fromEntries(Object.keys(curves).map((key,i)=>[key,{
-      label:escape(snapshot.labels?.[key] || key), color:['var(--accent)','var(--orange)','var(--green)'][i%3]}]));
+      label:escape(snapshot.labels?.[key] || key), color:['var(--accent)','var(--steel)','var(--sage)'][i%3]}]));
     const records = Object.entries(palette).map(([group, {label}]) => {
       const points = curves[group] || [];
       const latest = points.at(-1);
@@ -99,7 +99,7 @@ const campaignView = (() => {
       }));
       return `<article class="sheet chart-panel"><h3>${name}</h3>${series.length
         ? plot(series, {percent, name, palette, showPoints: true}) : '<p class="muted">等待首轮评估</p>'}
-        <div class="legend">${series.map(({group}) => `<span><svg width="15" height="4" aria-hidden="true"><path d="M0 2h15" stroke="${palette[group].color}" stroke-width="2"/></svg>${palette[group].label}</span>`).join('')}</div></article>`;
+        <div class="legend">${series.map(({group}) => `<span data-group="${group}"><svg width="15" height="4" aria-hidden="true"><path d="M0 2h15" stroke="${palette[group].color}" stroke-width="2"/></svg>${palette[group].label}</span>`).join('')}</div></article>`;
     };
     const incomplete = snapshot.missing_points?.length ? ` · ${snapshot.missing_points.length} 个轮末记录暂时不可读` : '';
     const issue = (syncErrors[snapshot.sync_error] || '') + incomplete;

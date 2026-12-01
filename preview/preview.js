@@ -4,11 +4,11 @@ const view = document.getElementById('view');
 const int = new Intl.NumberFormat('zh-CN');
 const dateISO = seconds => new Intl.DateTimeFormat('sv-SE', {timeZone: 'Asia/Shanghai'}).format(seconds * 1000);
 const groups = {
-  no_ib: {label: '学习无 IB', color: 'var(--accent)'},
-  full_ib: {label: '完整 IB', color: 'var(--orange)'},
-  uniform: {label: '均匀选点', color: 'var(--green)'},
-  mask_only: {label: '仅位置 IB', color: 'var(--rose)'},
-  value_only: {label: '仅特征 IB', color: 'var(--cyan)'},
+  no_ib: {label: '学习无 IB', color: 'var(--steel)'},
+  full_ib: {label: '完整 IB', color: 'var(--accent)'},
+  uniform: {label: '均匀选点', color: 'var(--sage)'},
+  mask_only: {label: '仅位置 IB', color: 'var(--terracotta)'},
+  value_only: {label: '仅特征 IB', color: 'var(--ochre)'},
 };
 let liveStudy;
 let liveSnapshot;
@@ -477,7 +477,7 @@ function plot(series, options) {
 }
 
 function legend(available) {
-  return `<div class="legend">${available.map(group => `<span><svg width="15" height="4" aria-hidden="true"><path d="M0 2h15" stroke="${groups[group].color}" stroke-width="2"/></svg>${groups[group].label}${group === selectedControl && available.length > 1 ? '（对照）' : ''}</span>`).join('')}</div>`;
+  return `<div class="legend">${available.map(group => `<span data-group="${group}"><svg width="15" height="4" aria-hidden="true"><path d="M0 2h15" stroke="${groups[group].color}" stroke-width="2"/></svg>${groups[group].label}${group === selectedControl && available.length > 1 ? '（对照）' : ''}</span>`).join('')}</div>`;
 }
 
 function graphs(study, data, primary) {
@@ -630,7 +630,7 @@ function experiment(key) {
   const data = detail?.comparison;
   for (const [i, group] of [...new Set((data || []).map(run => run.group))].entries()) {
     if (/^[A-Za-z0-9_-]+$/.test(group)) groups[group] = {label: escape(study.groups?.[group] || group),
-      color: ['var(--accent)','var(--orange)','var(--green)','var(--cyan)'][i % 4]};
+      color: ['var(--accent)','var(--steel)','var(--sage)','var(--ochre)'][i % 4]};
   }
   const runs = data?.length ? data.filter(run => groups[run.group]) : null;
   if (runs?.length && !runs.some(run => run.group === selectedControl)) selectedControl = runs[0].group;
