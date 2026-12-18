@@ -17,6 +17,8 @@ function mountRuntime(root, runId, studyId) {
     hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23',
   });
   let records = [];
+  let lastList = '';
+  let pendingDetail;
   let selected = runId || '';
   let requested = selected;
   let lastDeleted = null;
@@ -35,7 +37,8 @@ function mountRuntime(root, runId, studyId) {
   const finite = n => typeof n==='number' && Number.isFinite(n);
   const pct = n => finite(n)?(100*n).toFixed(2)+'%':'—';
   async function api(url, options) {
-    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]);
+    const timeout = url === '/api/runtime' ? 15000 : 5000;
+    const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(timeout)]);
     const response = await fetch(url, {cache:'no-store', signal, ...options});
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.error?.message || `HTTP ${response.status}`);
@@ -79,17 +82,33 @@ function mountRuntime(root, runId, studyId) {
     const activeSummary = container.contains(active) && active.matches('summary')
       ? active.parentElement.dataset.studyId : null;
     const query = $('search').value.trim().toLowerCase();
+    const selector = $('run-state-filter');
+    const counts = new Map();
+    for (const {state} of records) counts.set(state,(counts.get(state)||0)+1);
+    const state = selector.value;
+    if (state && !counts.has(state)) counts.set(state,0);
+    const options = [...counts].sort(([a],[b])=>Number(b==='RUNNING')-Number(a==='RUNNING'));
+    const signature = JSON.stringify(options);
+    if (selector.dataset.signature !== signature) {
+      selector.dataset.signature = signature;
+      selector.replaceChildren(new Option('全部状态',''),...options.map(([key,n])=>new Option((labels[key]||key)+' · '+n,key)));
+      selector.value = state;
+    }
+    $('locate-run').disabled = !records.some(r=>r.id===selected);
+    const filter = state || query ? JSON.stringify([state,query]) : '';
     const remembered = previousQuery ? foldedSearchStudies : expandedStudies;
     for (const group of container.querySelectorAll('.run-group')) {
       const remember = previousQuery ? !group.open : group.open;
       if (remember) remembered.add(group.dataset.studyId);
       else remembered.delete(group.dataset.studyId);
     }
-    if (query !== previousQuery) foldedSearchStudies.clear();
-    previousQuery = query;
+    const changed = filter !== previousQuery;
+    if (changed) foldedSearchStudies.clear();
+    previousQuery = filter;
 
     const groups = new Map();
     for (const record of records) {
+      if (state && record.state !== state) continue;
       const name = record.study_name || record.study_id;
       if (query && ![record.name, record.id, record.study_id, name].some(value => value.toLowerCase().includes(query))) continue;
       if (!groups.has(record.study_id)) groups.set(record.study_id, {name, records: []});
@@ -101,7 +120,7 @@ function mountRuntime(root, runId, studyId) {
       const isSelected = study.records.some(record => record.id === selected);
       const group = el('details', isSelected ? 'run-group current' : 'run-group');
       group.dataset.studyId = id;
-      group.open = query ? !foldedSearchStudies.has(id) : expandedStudies.has(id);
+      group.open = filter ? !foldedSearchStudies.has(id) : expandedStudies.has(id);
       const summary = el('summary', 'run-group-heading');
       summary.insertAdjacentHTML('afterbegin', '<svg class="run-chevron" aria-hidden="true"><use href="#kubai-chevron-right"/></svg>');
       summary.append(el('span', 'run-group-name', study.name), el('span', 'run-group-count', recordCounts(study.records)));
@@ -115,9 +134,9 @@ function mountRuntime(root, runId, studyId) {
       group.append(summary, children);
       rows.append(group);
     }
-    if (!groups.size) rows.append(el('p', 'empty', query ? '没有匹配的运行记录' : '暂无运行记录'));
+    if (!groups.size) rows.append(el('p', 'empty', filter ? '没有匹配的运行记录' : '暂无运行记录'));
     container.replaceChildren(rows);
-    container.scrollTo(scrollLeft, scrollTop);
+    container.scrollTo(scrollLeft, changed?0:scrollTop);
     restoreFocus?.focus({preventScroll:true});
     $('runtime-undo').hidden = !lastDeleted;
     $('deleted-record').textContent = lastDeleted ? `已删除 ${lastDeleted.name}` : '';
@@ -338,7 +357,15 @@ function mountRuntime(root, runId, studyId) {
   async function loadDetail(record) {
     const request = ++detailRequest;
     try {
-      const data = await api(record.data_url);
+      // Several registered runs can share a single experiment response.
+      if (pendingDetail?.url !== record.data_url) {
+        const url = record.data_url;
+        const task = api(url).finally(()=>{
+          if (pendingDetail?.task === task) pendingDetail = null;
+        });
+        pendingDetail = {url, task};
+      }
+      const data = await pendingDetail.task;
       if (!mounted || request !== detailRequest) return;
       $('empty-run').hidden = true;
       $('baseline').hidden = record.kind !== 'baseline';
@@ -406,12 +433,16 @@ function mountRuntime(root, runId, studyId) {
       if (!mounted || revision !== visibilityRevision) return;
       if (result.warnings?.length) $('connection').textContent = result.warnings.join('；');
       else $('connection').textContent = `列表已同步 ${new Date().toLocaleTimeString('zh-CN', {timeZone:'Asia/Shanghai'})}`;
+      // File revisions matter for the active chart, not for the directory DOM.
+      const signature = JSON.stringify(result, (key,value)=>key==='revision'?undefined:value);
+      const changed = lastList !== signature;
+      lastList = signature;
       records = result.records;
       lastDeleted = result.last_deleted;
       const current = records.find(record => record.id === selected);
       const fallback = records.find(record => record.study_id === studyId) || records[0];
       if (current && !$('run-heading').hidden) {
-        list();
+        if (changed || force) list();
         if (force || !rendered || current.kind !== 'baseline' || rendered.state !== current.state ||
             rendered.revision !== JSON.stringify(current.revision)) await loadDetail(current);
       } else if (!current && requested) {
@@ -479,6 +510,21 @@ function mountRuntime(root, runId, studyId) {
 
   $('refresh').onclick = () => refresh(true);
   $('search').oninput = list;
+  $('run-state-filter').onchange = list;
+  $('locate-run').onclick = ()=>{
+    const record = records.find(r=>r.id===selected);
+    if (!record) return;
+    $('search').value = '';
+    $('run-state-filter').value = '';
+    list();
+    const row = $('runs').querySelector('.run.selected');
+    if (!row) return;
+    row.closest('details').open = true;
+    expandedStudies.add(record.study_id);
+    const box = $('runs');
+    box.scrollTop += row.getBoundingClientRect().top-box.getBoundingClientRect().top-(box.clientHeight-row.offsetHeight)/2;
+    row.querySelector('.run-select').focus({preventScroll:true});
+  };
   $('undo-delete').onclick = () => lastDeleted && setVisibility(lastDeleted, true);
   function showTab(tab) {
     root.querySelectorAll('[data-tab]').forEach(button => {

@@ -84,7 +84,136 @@ function ancestors(key) {
   return result;
 }
 
+function projectLineage(records, state) {
+  const ids = Object.keys(records);
+  const up = new Map(ids.map(id => [id, records[id].parents.filter(p => Object.hasOwn(records,p))]));
+  const down = new Map(ids.map(id => [id, []]));
+  for (const [id, parents] of up) for (const p of parents) down.get(p).push(id);
+  const choices = new Map(), folds = new Map(), context = new Set();
+  let core = new Set(ids), error = '';
+  if (state.mode === 'time') {
+    core = new Set(ids.filter(id => {
+      const date = records[id].date;
+      return date && (!state.from || date >= state.from) && (!state.to || date <= state.to);
+    }));
+    if (!core.size) error = state.from > state.to && state.to ? '开始日期不能晚于结束日期' : '这段时间没有登记实验';
+  }
+  if (state.mode === 'path' && state.end) {
+    // Memoize best paths. An explicit start excludes parents unreachable from that start.
+    const memo = new Map();
+    function best(id) {
+      if (memo.has(id)) return memo.get(id);
+      memo.set(id, null);
+      const candidates = id === state.start ? [] : up.get(id).filter(p => best(p));
+      candidates.sort((a,b) => best(b).length - best(a).length || a.localeCompare(b));
+      const selected = candidates.includes(state.via?.[id]) ? state.via[id] : candidates[0];
+      if (candidates.length > 1) choices.set(id,{candidates,selected});
+      const path = selected ? [...best(selected),id] : (!state.start || id === state.start ? [id] : null);
+      memo.set(id,path);
+      return path;
+    }
+    core = new Set(up.has(state.end) ? best(state.end) : []);
+    if (!core.size) error = '起点无法沿血缘到达终点，请调整起点或交换两端';
+  }
+  // Stop at the selected set. A shared descendant is counted only once per branch.
+  for (const [dir,links] of [['up',up],['down',down]]) {
+    for (const id of core) for (const near of links.get(id)) {
+      if (core.has(near)) continue;
+      context.add(near);
+      const key = near + ':' + dir;
+      if (folds.has(key)) continue;
+      const members = new Set(), boundary = new Set(), queue = [near];
+      for (const next of queue) {
+        if (core.has(next)) { boundary.add(next); continue; }
+        if (members.has(next)) continue;
+        members.add(next);
+        queue.push(...links.get(next));
+      }
+      folds.set(key,{near,dir,members,boundary});
+    }
+  }
+  for (const [key,fold] of folds) {
+    fold.hidden = new Set([...fold.members].filter(id => !context.has(id)));
+    if (!fold.hidden.size) folds.delete(key);
+  }
+  // A hidden detour can leave the path and rejoin it. Keep its two visible
+  // ends ordered, but never add the detour to the recorded direct parents.
+  const bridges = new Map();
+  for (const fold of folds.values()) {
+    if (fold.dir !== 'down') continue;
+    const queue = [...down.get(fold.near)], seen = new Set();
+    for (const id of queue) {
+      if (seen.has(id) || !fold.hidden.has(id)) continue;
+      seen.add(id);
+      for (const child of down.get(id)) {
+        if (context.has(child) && folds.has(child+':up') && !up.get(child).includes(fold.near)) {
+          if (!bridges.has(child)) bridges.set(child,new Set());
+          bridges.get(child).add(fold.near);
+        } else queue.push(child);
+      }
+    }
+  }
+  const branch = folds.get(state.branch);
+  if (branch) {
+    bridges.clear();
+    const prior = core;
+    core = branch.members;
+    context.clear();
+    for (const id of core) for (const neighbor of [...up.get(id),...down.get(id)]) {
+      if (prior.has(neighbor)) context.add(neighbor);
+    }
+  }
+  const visible = new Set([...core,...context]);
+  return {core,context,visible,choices,folds,branch,error,up,bridges};
+}
+
+let lineageState, projection;
+const lineageStorage = 'observatory.lineage.v1';
+function saveLineage(state, push = false) {
+  history[push ? 'pushState' : 'replaceState']({...history.state,lineage:state}, '', location.href);
+  const {branch,camera,...preferences} = state;
+  try { localStorage.setItem(lineageStorage,JSON.stringify(preferences)); } catch {}
+}
+function readLineage() {
+  let state = history.state?.lineage;
+  if (!state) {
+    try { state = JSON.parse(localStorage.getItem(lineageStorage)); } catch {}
+  }
+  state = {...{mode:'all'},...state};
+  if (state.mode === 'time' && state.days) {
+    const now = Date.now()/1000;
+    state.to = dateISO(now);
+    state.from = dateISO(now - (state.days - 1)*86400);
+  }
+  return state;
+}
+function lineageTools(s,g) {
+  const label = id => escape(studies[id]?.name || '选择实验');
+  if (g.branch) return `<div class="lg-bar"><button data-lg="back">← 返回${s.mode === 'time'?'时间筛选':'主线'}</button>
+    <button data-lg="back" class="lg-crumb">${s.mode === 'time'?s.from+' 至 '+s.to:label(s.end)}</button>
+    <span> / </span><strong>${label(g.branch.near)}</strong><span>${g.core.size} 项实验</span></div>`;
+  const tab = (id,text,on) => `<button data-lg="${id}" aria-pressed="${on}">${text}</button>`;
+  let fields = '';
+  if (s.mode === 'time') {
+    fields = [1,3,7,30].map(n=>tab('days-'+n,n===1?'今天':'近 '+n+' 天',s.days===n)).join('') +
+      `<label><input type="date" aria-label="开始日期" data-lg-date="from" value="${escape(s.from)}"></label> 至
+      <label><input type="date" aria-label="结束日期" data-lg-date="to" value="${escape(s.to)}"></label>`;
+  }
+  if (s.mode === 'path') {
+    const picker = (key,text,empty) => `<button class="lg-pick" data-lg="${key}" title="${label(s[key])}">${text} · ${s[key]?label(s[key]):empty} ▾</button>`;
+    fields = picker('start','起点','自动追溯') + `<button data-lg="swap" title="交换起点和终点" ${s.start&&s.end?'':'disabled'}>⇄</button>` +
+      picker('end','终点','选择实验') + (s.end && !g.error ? `<span>${Object.keys(s.via||{}).length?'指定路径':'推荐路径'} · ${g.core.size} 项</span>
+      <button data-lg="locate">定位目标</button>` : '');
+  }
+  return `<div class="lg-bar"><div class="lg-tabs">${[['all','全部血缘'],['time','按时间'],['path','按主线']].map(([k,t])=>tab(k,t,s.mode===k)).join('')}</div>
+    ${fields}${s.mode==='all'?'':'<button data-lg="all" class="lg-clear">重置</button>'}</div>`;
+}
+
 function overview() {
+  const s = lineageState = readLineage();
+  const g = projection = projectLineage(studies,s);
+  const path = s.mode==='path' && s.end && !g.branch;
+  const parentsOf = id => g.up.get(id).filter(p=>g.visible.has(p));
   const layers = [];
   const ranks = new Map();
   const visiting = new Set();
@@ -93,38 +222,211 @@ function overview() {
     if (!ranks.has(key)) {
       if (visiting.has(key)) return 0;
       visiting.add(key);
-      const parents = currentStudy(key).parents;
+      const parents = [...parentsOf(key),...(g.bridges.get(key)||[])];
       ranks.set(key, parents.length ? 1 + Math.max(...parents.map(rank)) : 0);
       visiting.delete(key);
     }
     return ranks.get(key);
   };
 
-  for (const key of Object.keys(studies)) {
+  for (const key of g.visible) {
     const layer = rank(key);
     (layers[layer] ??= []).push(key);
-    for (const parent of currentStudy(key).parents) edges.push([parent, key]);
+    for (const parent of parentsOf(key)) edges.push([parent, key]);
+    for (const parent of g.bridges.get(key)||[]) edges.push([parent,key]);
+  }
+  const order = new Map([...g.core].map((id,i)=>[id,i]));
+  function edgeStyle(parent,child) {
+    if (g.bridges.get(child)?.has(parent)) return 'lg-side lg-bridge';
+    if (g.context.has(parent)||g.context.has(child)) return 'lg-side';
+    return path && order.get(child)===order.get(parent)+1 ? 'lg-main' : '';
+  }
+  function node(key,i) {
+    const {name,date} = currentStudy(key);
+    const muted = g.context.has(key);
+    const badge = path && key===s.end ? '终点' : path && key===[...g.core][0] ? '起点' : '';
+    const choice = path && !muted && g.choices.get(key);
+    const foldButton = dir => {
+      const id = key+':'+dir, f = g.folds.get(id);
+      if (!f || g.branch) return '';
+      return `<button class="lg-fold ${dir}" data-fold="${escape(id)}" aria-label="查看${dir==='up'?'上':'下'}游 ${f.hidden.size} 项实验">··· ${f.hidden.size}</button>`;
+    };
+    return `<div class="lg-item ${muted?'lg-muted':'lg-core'}">
+      <a class="overview-node" data-study-hover="${escape(key)}" data-rank="${i}" href="${studyLink(key)}"><strong>${escape(name)}</strong><time datetime="${escape(date)}">${escape(date)} ${badge}</time></a>
+      <button class="lg-more" aria-label="${escape(name)}的操作" data-menu="${escape(key)}">⋮</button>
+      ${choice?`<button class="lg-choice" data-via="${escape(key)}">${choice.candidates.length} 个上游 ▾</button>`:''}
+      ${foldButton('up')}${foldButton('down')}</div>`;
   }
 
   return `<section id="overview" aria-labelledby="overview-title">
-    <div class="section-head workspace-heading overview-heading"><h1 class="page-title" id="overview-title">实验血缘</h1><span>${ranks.size} 项实验</span>
+    <div class="section-head workspace-heading overview-heading"><h1 class="page-title" id="overview-title">实验血缘</h1><span>${g.core.size} 项实验${g.context.size?' · '+g.context.size+' 项关联':''}</span>
       <div class="canvas-tools" role="group" aria-label="画布缩放">
         <button type="button" data-canvas="out" aria-label="缩小画布"><svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-minus"/></svg></button>
         <output class="canvas-scale" aria-label="缩放比例"></output>
         <button type="button" data-canvas="in" aria-label="放大画布"><svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-plus"/></svg></button>
+        <button type="button" data-canvas="read" class="canvas-fit">可读大小</button>
         <button type="button" data-canvas="fit" class="canvas-fit">适应全图</button>
       </div>
     </div>
-    <div class="sheet overview"><div class="overview-viewport" tabindex="0" aria-label="实验血缘画布" aria-describedby="canvas-hint">
-    <div class="overview-graph">
+    ${lineageTools(s,g)}
+    <div class="sheet overview">${g.error?`<div class="lg-empty">${g.error}<button data-lg="all">清除筛选</button></div>`:`<div class="overview-viewport" tabindex="0" aria-label="实验血缘画布" aria-describedby="canvas-hint">
+    <div class="overview-graph ${g.context.size&&!g.branch?'lg-filtered':''} ${g.bridges.size?'lg-bridged':''} ${path?'lg-path':''}">
       <svg class="overview-edges" width="100%" height="100%" aria-hidden="true"><defs>
         <marker id="edge-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="10" refX="7" refY="5" orient="auto"><path d="M2 1.5 7 5 2 8.5" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker>
-      </defs>${edges.map(([parent, child]) => `<path class="overview-edge" data-parent="${parent}" data-child="${child}" marker-end="url(#edge-arrow)"/>`).join('')}</svg>
-      ${layers.map((layer, i) => `<div class="overview-layer">${layer.map(key => {
-        const {name, date} = currentStudy(key);
-        return `<a class="overview-node" data-study-hover="${key}" data-rank="${i}" href="${studyLink(key)}"><strong>${escape(name)}</strong><time datetime="${escape(date)}">${escape(date)}</time></a>`;
-      }).join('')}</div>`).join('')}
-    </div></div><p class="canvas-hint" id="canvas-hint">拖动空白处平移 · Ctrl + 滚轮缩放</p></div></section>`;
+      </defs>${edges.map(([parent, child]) => `<path class="overview-edge ${edgeStyle(parent,child)}" data-parent="${escape(parent)}" data-child="${escape(child)}" marker-end="url(#edge-arrow)"/>`).join('')}</svg>
+      ${layers.map((layer,i)=>`<div class="overview-layer">${layer.map(key=>node(key,i)).join('')}</div>`).join('')}
+    </div></div>`}<p class="canvas-hint" id="canvas-hint">拖动空白处平移 · Ctrl + 滚轮缩放${g.context.size?'　浅色为关联实验':''}${!g.branch && g.folds.size?' · 点击省略号查看分支':''}${g.bridges.size?' · 虚线经过折叠实验':''}
+    <span>显示 ${g.visible.size} / ${Object.keys(studies).length} 项</span></p></div></section>`;
+}
+
+function changeLineage(changes) {
+  const old = new Map([...view.querySelectorAll('.overview-node')].map(n=>[n.dataset.studyHover,n.getBoundingClientRect()]));
+  if (changes.branch) saveLineage(lineageState);
+  const next = {...lineageState,branch:null,camera:null,...changes};
+  if (lineageState.branch && !changes.branch) {
+    // Switching to a new filter from a branch leaves its return entry intact.
+    saveLineage(next,true);
+  } else saveLineage(next,Boolean(changes.branch));
+  route(false);
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const graph = view.querySelector('.overview-graph');
+  if (!graph) return;
+  const scale = graph.getBoundingClientRect().width/graph.offsetWidth;
+  for (const n of graph.querySelectorAll('.overview-node')) {
+    const prev = old.get(n.dataset.studyHover), rect = n.getBoundingClientRect();
+    const dx = prev ? (prev.left-rect.left)/scale : 0, dy = prev ? (prev.top-rect.top)/scale : 0;
+    n.parentElement.animate([{opacity:.25, transform:`translate(${dx}px,${dy}px)`},{opacity:1,transform:'none'}],{duration:260,easing:'ease-out'});
+  }
+}
+function lineagePopup(anchor,html,tip=false) {
+  view.querySelector('.lg-popup')?.remove();
+  const box = document.createElement('div');
+  box.className = 'lg-popup' + (tip?' lg-tip':'');
+  box.popover = tip?'manual':'auto';
+  box.innerHTML = html;
+  view.querySelector('#overview').append(box);
+  box.showPopover();
+  const r = anchor.getBoundingClientRect();
+  box.style.left = Math.max(8,Math.min(r.left,innerWidth-box.offsetWidth-8))+'px';
+  const gap = tip ? 0 : 6;
+  box.style.top = Math.max(8,r.bottom+box.offsetHeight+gap+8>innerHeight?r.top-box.offsetHeight-gap:r.bottom+gap)+'px';
+  if (tip) {
+    box.foldAnchor = anchor;
+  } else {
+    box.addEventListener('toggle',()=>{if (!box.matches(':popover-open')) box.remove();});
+    box.querySelector('input,button')?.focus({preventScroll:true});
+  }
+  return box;
+}
+function pickLineage(anchor,key) {
+  const sorted = Object.values(studies).sort((a,b)=>b.date.localeCompare(a.date)||a.name.localeCompare(b.name));
+  const box = lineagePopup(anchor,`<input type="search" placeholder="搜索实验名称或 ID" aria-label="搜索实验名称或 ID"><div></div>`);
+  const input = box.querySelector('input'), list = box.querySelector('div');
+  function update() {
+    const q = input.value.trim().toLowerCase();
+    const items = sorted.filter(item=>(item.name+' '+item.id).toLowerCase().includes(q));
+    list.innerHTML = (key==='start'&&!q?'<button data-start="">自动追溯</button>':'') +
+      (items.map(item=>`<button data-${key}="${escape(item.id)}">${escape(item.name)}<small>${escape(item.date)} · ${escape(item.id)}</small></button>`).join('') || '<p>未找到匹配实验</p>');
+  }
+  input.oninput = update;
+  input.onkeydown = e=>{if(e.key==='Enter') list.querySelector('button')?.click();};
+  update();
+  box.style.top = Math.max(8, Math.min(anchor.getBoundingClientRect().bottom+6,innerHeight-box.offsetHeight-8))+'px';
+}
+function previewFold(e) {
+  const btn = e.target.closest?.('[data-fold]');
+  const open = view.querySelector('.lg-popup:popover-open');
+  if (open && (open.contains(e.target) || (btn && open.foldAnchor === btn))) {
+    clearTimeout(open.closeTimer);
+    return;
+  }
+  if (!btn || (open && !open.foldAnchor)) return;
+  const f = projection.folds.get(btn.dataset.fold);
+  const link = id => `<a href="${studyLink(id)}">${escape(studies[id].name)}</a>`;
+  lineagePopup(btn,`<strong>${link(f.near)}</strong><small>${escape(studies[f.near].date)} · 折叠 ${f.hidden.size} 项</small>
+    ${[...f.hidden].slice(0,5).map(link).join('')}
+    <button type="button" data-open-fold="${escape(btn.dataset.fold)}">点击查看此分支 →</button>`,true);
+}
+function leaveFold(e) {
+  const box = view.querySelector('.lg-tip:popover-open');
+  if (!box || !(box.contains(e.target) || box.foldAnchor === e.target)) return;
+  if (e.relatedTarget instanceof Node && (box.contains(e.relatedTarget) || box.foldAnchor === e.relatedTarget)) return;
+  clearTimeout(box.closeTimer);
+  box.closeTimer = setTimeout(()=>{
+    if (!box.matches(':hover, :focus-within') && !box.foldAnchor.matches(':hover, :focus-visible')) box.remove();
+  },250);
+}
+view.addEventListener('pointerover',previewFold);
+view.addEventListener('focusin',previewFold);
+view.addEventListener('pointerout',leaveFold);
+view.addEventListener('focusout',leaveFold);
+view.addEventListener('keydown',e=>{
+  const box = view.querySelector('.lg-tip:popover-open');
+  if (!box) return;
+  if (e.key==='Escape') {
+    if (box.contains(e.target)) box.foldAnchor.focus({preventScroll:true});
+    box.remove();
+  } else if (e.key==='Tab' && !e.shiftKey && e.target===box.foldAnchor) {
+    e.preventDefault();
+    box.querySelector('a').focus();
+  }
+});
+view.addEventListener('change',e=>{
+  const key = e.target.dataset.lgDate;
+  if (key) changeLineage({days:0,[key]:e.target.value});
+});
+document.addEventListener('keydown',e=>{
+  if (e.key==='Escape' && view.querySelector('#overview') && lineageState.branch && !view.querySelector('.lg-popup:not(.lg-tip):popover-open')) history.back();
+});
+view.addEventListener('click',e=>{
+  const btn = e.target.closest('#overview button');
+  if (!btn) return;
+  const d = btn.dataset, action = d.lg, s = lineageState;
+  if (d.fold || d.openFold) return changeLineage({branch:d.fold || d.openFold});
+  if (d.menu) {
+    const id = escape(d.menu);
+    return lineagePopup(btn,`<a href="${studyLink(d.menu)}">查看实验详情</a><button data-focus-path="${id}">聚焦此实验的主线</button><button data-start="${id}">设为起点</button><button data-end="${id}">设为终点</button>`);
+  }
+  if (d.via) {
+    const c = projection.choices.get(d.via);
+    return lineagePopup(btn,'<strong>切换路径 · 选择直接上游</strong>'+c.candidates.map(p=>`<button data-parent-of="${escape(d.via)}" data-source="${escape(p)}">${p===c.selected?'✓ ':''}${escape(studies[p].name)}</button>`).join(''));
+  }
+  if (d.parentOf) return changeLineage({via:{...s.via,[d.parentOf]:d.source}});
+  if (d.focusPath) return changeLineage({mode:'path',start:'',end:d.focusPath,via:{}});
+  if ('start' in d || d.end) {
+    const key = 'start' in d?'start':'end';
+    changeLineage({mode:'path',[key]:d[key],via:{}});
+    if (!lineageState.end) pickLineage(view.querySelector('[data-lg="end"]'),'end');
+    return;
+  }
+  if (action==='back') return history.back();
+  if (action==='all') return changeLineage({mode:'all',start:'',end:'',via:{},days:0,from:'',to:''});
+  if (action==='time' || action?.startsWith('days-')) return changeLineage({mode:'time',days:action==='time'?7:Number(action.slice(5))});
+  if (action==='swap') return changeLineage({start:s.end,end:s.start,via:{}});
+  if (action==='path') {
+    changeLineage({mode:'path'});
+    if (!s.end) pickLineage(view.querySelector('[data-lg="end"]'),'end');
+  }
+  if (action==='start'||action==='end') pickLineage(btn,action);
+});
+
+// Balance the context cards around a common baseline without changing their ranks.
+function alignPath(graph) {
+  if (!graph.classList.contains('lg-path')) return;
+  const columns = [...graph.querySelectorAll('.overview-layer')];
+  let baseline = 0;
+  for (const column of columns) {
+    const primary = column.querySelector('.lg-core');
+    if (!primary) continue;
+    const sides = [...column.querySelectorAll('.lg-muted')];
+    sides.forEach((item,i)=>{if (i%2===0) column.insertBefore(item,primary);});
+    column.center = primary.getBoundingClientRect().top-column.getBoundingClientRect().top+primary.offsetHeight/2;
+    baseline = Math.max(baseline,column.center);
+  }
+  for (const column of columns) if (column.center) {
+    column.style.alignSelf = 'start';
+    column.style.paddingTop = (baseline-column.center)+'px';
+  }
 }
 
 function positionOverview(graph) {
@@ -183,11 +485,134 @@ function startOverviewCanvas(graph) {
   let x = 0;
   let y = 0;
   let fitted = true;
-  let drag;
+  let drag, pending;
+  const map = document.createElement('button');
+  map.className = 'canvas-map';
+  map.setAttribute('aria-label','血缘缩略图，拖动蓝框平移，点击定位，方向键平移');
+  map.title = '拖动蓝框平移 · 点击定位 · 方向键平移';
+  const navigator = document.createElement('span');
+  navigator.className = 'map-navigator';
+  navigator.setAttribute('role','group');
+  navigator.setAttribute('aria-label','缩略图与画布缩放');
+  const field = document.createElement('label');
+  field.className = 'map-percent';
+  field.title = '输入 12% 至 250%，回车确认，Esc 取消';
+  field.innerHTML = '<input type="text" inputmode="numeric" autocomplete="off" aria-label="画布缩放百分比">%';
+  const input = field.querySelector('input');
+  function zoomButton(action) {
+    const original = tools.querySelector('[data-canvas="'+action+'"]');
+    const button = original.cloneNode(true);
+    button.removeAttribute('data-canvas');
+    button.title = button.getAttribute('aria-label');
+    button.addEventListener('click',()=>original.click());
+    return button;
+  }
+  navigator.append(map,zoomButton('out'),field,zoomButton('in'));
+  graph.closest('#overview').querySelector('.canvas-hint').prepend(navigator);
+  const displayedScale = () => String(Math.round(scale*100));
+  input.addEventListener('focus',()=>input.select());
+  input.addEventListener('keydown',event=>{
+    if (event.isComposing || !['Enter','Escape'].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key==='Escape') input.value = displayedScale();
+    input.blur();
+  });
+  input.addEventListener('blur',()=>{
+    const value = input.value.trim().replace(/[%％]$/, '').trim();
+    if (/^\d+$/.test(value) && Number(value)!==Number(displayedScale())) {
+      zoom(Number(value)/100/scale);
+    }
+    input.value = displayedScale();
+  });
+  function buildMap() {
+    const base = graph.getBoundingClientRect();
+    const width = graph.offsetWidth, height = graph.offsetHeight;
+    const nodes = [...graph.querySelectorAll('.overview-node')].map(n=>{
+      const rect = n.getBoundingClientRect();
+      return `<rect x="${rect.left-base.left}" y="${rect.top-base.top}" width="${rect.width}" height="${rect.height}" rx="8" fill="${n.closest('.lg-muted')?'#bfccd6':'#6486a3'}"/>`;
+    });
+    map.innerHTML = `<svg viewBox="0 0 ${width} ${height}" aria-hidden="true">${nodes.join('')}<rect class="map-window" vector-effect="non-scaling-stroke"/></svg>`;
+    return map.querySelector('.map-window');
+  }
+  let frame;
+  function readAt(cx,cy) {
+    scale = 1;
+    pan(viewport.clientWidth/2-cx,viewport.clientHeight/2-cy);
+  }
+  function mapPoint(event) {
+    const matrix = map.firstElementChild.getScreenCTM();
+    return new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+  }
+  let mapDrag, suppressClick = false;
+  map.addEventListener('pointerdown', event=>{
+    if (event.button !== 0 || !event.isPrimary || mapDrag) return;
+    suppressClick = false;
+    const point = mapPoint(event);
+    // Keep the grab point inside the frame fixed, even at non-unit zoom.
+    const anchor = !fitted && frame.isPointInFill(point);
+    mapDrag = {
+      id:event.pointerId, startX:event.clientX, startY:event.clientY,
+      scale:fitted ? 1 : scale,
+      offsetX:anchor ? x + point.x*scale : viewport.clientWidth/2,
+      offsetY:anchor ? y + point.y*scale : viewport.clientHeight/2,
+    };
+    map.setPointerCapture(event.pointerId);
+  });
+  map.addEventListener('pointermove', event=>{
+    if (mapDrag?.id !== event.pointerId) return;
+    if (!suppressClick && Math.hypot(event.clientX-mapDrag.startX,event.clientY-mapDrag.startY)<3) return;
+    suppressClick = true;
+    map.classList.add('is-panning');
+    const point = mapPoint(event);
+    scale = mapDrag.scale;
+    const clamp = (value, size, space) => size <= space ? (space-size)/2 : Math.max(space-size,Math.min(0,value));
+    pan(clamp(mapDrag.offsetX-point.x*scale,graph.offsetWidth*scale,viewport.clientWidth),
+        clamp(mapDrag.offsetY-point.y*scale,graph.offsetHeight*scale,viewport.clientHeight));
+  });
+  function endMapDrag(event) {
+    if (mapDrag?.id !== event.pointerId) return;
+    mapDrag = undefined;
+    map.classList.remove('is-panning');
+  }
+  map.addEventListener('pointerup',endMapDrag);
+  map.addEventListener('pointercancel',endMapDrag);
+  map.addEventListener('lostpointercapture',endMapDrag);
+  map.onclick = event=>{
+    if (!event.detail || suppressClick) return;
+    const point = mapPoint(event);
+    readAt(Math.max(0,Math.min(graph.offsetWidth,point.x)),Math.max(0,Math.min(graph.offsetHeight,point.y)));
+  };
+  map.onkeydown = e=>{
+    const delta = {ArrowRight:[-1,0],ArrowLeft:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+    if (!delta) return;
+    e.preventDefault();
+    pan(x+delta[0]*viewport.clientWidth*.6,y+delta[1]*viewport.clientHeight*.6);
+  };
+  function remember() {
+    if (graph.isConnected && location.pathname==='/lineage') saveLineage(lineageState);
+  }
+  function locate() {
+    const target = [...graph.querySelectorAll('.overview-node')].find(n=>n.dataset.studyHover===lineageState.end);
+    if (!target) return;
+    const rect = target.getBoundingClientRect(), bounds = viewport.getBoundingClientRect();
+    pan(x + bounds.left + viewport.clientWidth*.72 - rect.left - rect.width/2,
+        y + bounds.top + viewport.clientHeight/2 - rect.top - rect.height/2);
+  }
+  graph.closest('#overview').querySelector('[data-lg="locate"]')?.addEventListener('click',locate);
 
   function draw() {
     graph.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
-    const percent = `${Math.round(scale * 100)}%`;
+    const percent = displayedScale()+'%';
+    if (readout.textContent !== percent) input.value = displayedScale();
+    lineageState.camera = {x,y,scale,fitted};
+    frame.setAttribute('x',-x/scale);
+    frame.setAttribute('y',-y/scale);
+    frame.setAttribute('width',viewport.clientWidth/scale);
+    frame.setAttribute('height',viewport.clientHeight/scale);
+    map.hidden = graph.offsetWidth<=viewport.clientWidth && graph.offsetHeight<=viewport.clientHeight;
+    clearTimeout(pending);
+    pending = setTimeout(remember,150);
     if (readout.textContent !== percent) readout.textContent = percent;
   }
 
@@ -217,6 +642,10 @@ function startOverviewCanvas(graph) {
   tools.addEventListener('click', event => {
     const action = event.target.closest('[data-canvas]')?.dataset.canvas;
     if (action === 'fit') fit();
+    if (action === 'read') {
+      if (fitted) focusRecent();
+      else readAt((viewport.clientWidth/2-x)/scale,(viewport.clientHeight/2-y)/scale);
+    }
     if (action === 'in') zoom(1.25);
     if (action === 'out') zoom(.8);
   });
@@ -229,7 +658,7 @@ function startOverviewCanvas(graph) {
   }, {passive: false});
 
   viewport.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || drag || trackedStudy(event.target)) return;
+    if (event.button !== 0 || drag || trackedStudy(event.target) || event.target.closest('button')) return;
     drag = {pointer: event.pointerId, x: event.clientX - x, y: event.clientY - y};
     viewport.setPointerCapture(event.pointerId);
     viewport.classList.add('is-panning');
@@ -243,7 +672,7 @@ function startOverviewCanvas(graph) {
     viewport.classList.remove('is-panning');
   });
   viewport.addEventListener('focusin', event => {
-    const node = trackedStudy(event.target);
+    const node = trackedStudy(event.target) || event.target.closest('button');
     if (!node?.matches(':focus-visible')) return;
     const frame = viewport.getBoundingClientRect();
     const card = node.getBoundingClientRect();
@@ -252,9 +681,36 @@ function startOverviewCanvas(graph) {
     if (dx || dy) pan(x + dx, y + dy);
   });
 
+  alignPath(graph);
   positionOverview(graph);
-  fit();
-  overviewObserver = new ResizeObserver(() => { if (fitted) fit(); });
+  frame = buildMap();
+  function focusRecent() {
+    const candidates = [...graph.querySelectorAll('.lg-core .overview-node')];
+    const target = candidates.find(n=>n.dataset.studyHover===(projection.branch?.near || (lineageState.mode==='path' && lineageState.end))) ||
+      candidates.sort((a,b)=>studies[b.dataset.studyHover].date.localeCompare(studies[a.dataset.studyHover].date) || b.dataset.rank-a.dataset.rank)[0];
+    if (!target) return;
+    const base = graph.getBoundingClientRect(), rect = target.getBoundingClientRect();
+    const cx = (rect.left-base.left+rect.width/2)/scale;
+    const cy = (rect.top-base.top+rect.height/2)/scale;
+    const center = (value,size,space)=>size<=space?size/2:Math.min(size-space/2,Math.max(space/2,value));
+    readAt(center(cx,graph.offsetWidth,viewport.clientWidth),center(cy,graph.offsetHeight,viewport.clientHeight));
+  }
+  const camera = lineageState.camera;
+  if (camera && !camera.fitted) {
+    scale = camera.scale;
+    pan(camera.x,camera.y);
+  } else {
+    fit();
+    if (!camera && lineageState.mode==='all' && scale<.82) focusRecent();
+    if (!camera && lineageState.mode!=='all' && scale < .82) {
+      scale = .9;
+      const left = projection.branch?.dir==='down';
+      pan(left ? 0 : viewport.clientWidth-graph.offsetWidth*scale, (viewport.clientHeight-graph.offsetHeight*scale)/2);
+      if (!projection.branch && lineageState.mode==='path' && lineageState.end) locate();
+    }
+  }
+  remember();
+  overviewObserver = new ResizeObserver(() => { if (fitted) fit(); else draw(); });
   overviewObserver.observe(viewport);
 }
 
@@ -304,10 +760,23 @@ function recordRow(key, question) {
   return `<tr class="data-row"><td class="name"><a class="experiment-name" href="${studyLink(key)}">${escape(study.name)}</a>${question ? `<small class="research-context">研究问题 · ${researchLink(question)}</small>` : ''}</td><td data-label="${update ? '更新时间' : '日期'}"><time datetime="${escape(update ? update.toISOString() : study.date)}">${escape(date)}</time></td><td data-label="状态">${key === liveStudy ? '<span data-live-state></span>' : statusBadge(study.status)}</td><td data-label="主机">${place(study.place)}</td><td data-label="样本" class="samples-cell">${samples(study.samples) || escape(study.scope?.join("、"))}</td><td data-label="类型" class="kind">${escape(study.kind || '—')}</td><td data-label="改动" class="change">${escape(study.change)}</td></tr>`;
 }
 
+function recentResult(key) {
+  const {delta,conclusion} = currentStudy(key);
+  const report = metricSummary(currentStudy(key));
+  return `<tr class="recent-result"><td colspan="7"><div>
+    <div class="recent-metric">${report || '暂无登记指标'}${delta ? '<p>'+escape(delta)+'</p>' : ''}</div>
+    ${conclusion ? `<p>${escape(conclusion)}</p>` : ''}
+  </div></td></tr>`;
+}
+
+const collapsedQuestions = new Set();
 function catalog(rows, {groupByQuestion = true} = {}) {
   const body = rows.filter(row => row.studies.length).map(question => {
-    const heading = groupByQuestion ? `<tr class="question-row"><th colspan="7" scope="rowgroup"><span class="research-label">${question.id ? '研究问题' : '实验归类'}</span>${researchLink(question)}</th></tr>` : '';
-    return `<tbody class="experiment-group">${heading}${question.studies.map(key => recordRow(key, groupByQuestion ? null : question)).join('')}</tbody>`;
+    const id = question.id || 'unassigned';
+    const heading = groupByQuestion ? `<tr class="question-row"><th colspan="7" scope="rowgroup">
+      <button class="question-toggle" data-group-key="${escape(id)}" aria-expanded="${!collapsedQuestions.has(id)}" aria-label="折叠或展开${escape(question.title)}">${question.studies.length} 项</button>
+      <span class="research-label">${question.id ? '研究问题' : '实验归类'}</span>${researchLink(question)}</th></tr>` : '';
+    return `<tbody class="experiment-group">${heading}${question.studies.map(key => recordRow(key, groupByQuestion ? null : question)+(groupByQuestion?'':recentResult(key))).join('')}</tbody>`;
   }).join('');
   if (!body) return '<div class="empty">没有符合条件的实验</div>';
   return `<div class="table-wrap catalog-wrap"><table class="catalog-table"><thead><tr>${['实验', groupByQuestion ? '日期' : '更新时间', '状态', '运行位置', '样本范围', '类型', '关键改动'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>${body}</table></div>`;
@@ -347,6 +816,7 @@ function roadmapPage() {
   const assigned = new Set(questions.flatMap(question => question.studies));
   const missing = Object.keys(studies).filter(key => !assigned.has(key) && fits(key));
   const months = [...new Set(Object.values(studies).map(study => study.date.slice(0, 7)).filter(Boolean))].sort().reverse();
+  const rows = [...available, {title:'未归类',studies:missing}].filter(q=>q.studies.length);
   return `<header class="section-head workspace-heading"><h1 class="page-title">研究路线</h1></header><section class="sheet experiment-section" id="roadmap">
       <form class="filters" aria-label="筛选实验">
         ${filterControl('date', '日期', months.map(month => [month, month]))}
@@ -354,9 +824,35 @@ function roadmapPage() {
         ${filterControl('scope', '样本范围', [...new Set(Object.values(studies).flatMap(s=>s.scope))].map(x=>[x,x]))}
         ${filterControl('kind', '类型', [...new Set(Object.values(studies).map(s=>s.kind).filter(Boolean))].map(x=>[x,x]))}
         <button class="plain-button" type="reset">清除筛选</button>
-      </form>${catalog([...available, {title: '未归类', studies: missing}])}
+      </form>
+      ${rows.length?`<div class="question-nav"><select aria-label="跳转到研究问题" id="question-jump">
+        <option value="">跳转到研究问题</option>
+        ${rows.map((q,i)=>`<option value="${i}">${escape(q.title)} · ${q.studies.length} 项</option>`).join('')}
+        </select><button class="plain-button" data-fold-all="yes">全部折叠</button><button class="plain-button" data-fold-all="no">全部展开</button></div>`:''}
+      ${catalog(rows)}
     </section>`;
 }
+
+function expandQuestion(button,open) {
+  if (open) collapsedQuestions.delete(button.dataset.groupKey);
+  else collapsedQuestions.add(button.dataset.groupKey);
+  button.setAttribute('aria-expanded',String(open));
+}
+view.addEventListener('click',e=>{
+  const btn = e.target.closest('.question-toggle,[data-fold-all]');
+  if (!btn) return;
+  if (btn.dataset.foldAll) {
+    for (const item of view.querySelectorAll('.question-toggle')) expandQuestion(item,btn.dataset.foldAll==='no');
+  } else expandQuestion(btn,btn.getAttribute('aria-expanded')==='false');
+});
+view.addEventListener('change',e=>{
+  if (e.target.id!=='question-jump'||!e.target.value) return;
+  const btn = view.querySelectorAll('.question-toggle')[Number(e.target.value)];
+  expandQuestion(btn,true);
+  btn.scrollIntoView({block:'start'});
+  btn.focus({preventScroll:true});
+  e.target.value='';
+});
 
 function crumbs(question) {
   return `<nav class="crumbs" aria-label="页面路径"><a href="/roadmap">研究路线</a>${question ? `<span aria-hidden="true">/</span><a href="${questionLink(question.id)}">${escape(question.title)}</a>` : ''}</nav>`;
@@ -412,12 +908,46 @@ function lineage(key) {
     level = [...new Set(level.flatMap(item => currentStudy(item).parents))].filter(item => !seen.has(item));
   }
   if (rows.length === 1) return '';
-  return `<section class="sheet lineage"><h2>实验血缘</h2><div class="lineage-grid">${rows.map(row => `<div class="lineage-step${row.length > 1 ? ' multi' : ''}">${row.map(item => {
+  return `<section class="sheet lineage" id="ancestry">
+    <div class="ancestry-head"><h2>实验血缘</h2><span>${seen.size-1} 项上游</span>
+      <div class="ancestry-tools"><button data-shift="-1" aria-label="向前查看更早实验">←</button>
+      <button data-shift="1" aria-label="向后查看较近实验">→</button>
+      <button data-shift="end">回到当前</button></div>
+    </div>
+    <div class="lineage-grid" tabindex="0" role="region" aria-label="上游至当前实验，可横向滚动">${rows.map(row => `<div class="lineage-step${row.length > 1 ? ' multi' : ''}">${row.map(item => {
     const {name, date} = currentStudy(item);
     const value = `<span>${escape(name)}</span><time datetime="${escape(date)}">${escape(date)}</time>`;
     return item === key ? `<div class="lineage-node current">${value}</div>` : `<a class="lineage-node" href="${studyLink(item)}">${value}</a>`;
   }).join('')}</div>`).join('')}</div></section>`;
 }
+
+function initAncestry(grid,key,offset) {
+  grid.dataset.key = key;
+  const tools = grid.previousElementSibling.querySelector('.ancestry-tools');
+  const max = () => grid.scrollWidth - grid.clientWidth;
+  let remaining = offset;
+  function update() {
+    remaining = max()-grid.scrollLeft;
+    tools.querySelector('[data-shift="-1"]').disabled = grid.scrollLeft < 1;
+    tools.querySelector('[data-shift="1"]').disabled = remaining < 1;
+    tools.querySelector('[data-shift="end"]').disabled = remaining < 1;
+  }
+  function restore() {
+    grid.scrollLeft = max()-remaining;
+    update();
+  }
+  tools.onclick = e => {
+    const step = e.target.closest('button')?.dataset.shift;
+    if (!step) return;
+    grid.scrollTo({left:step==='end'?max():grid.scrollLeft+Number(step)*grid.clientWidth*.85,
+      behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+  };
+  grid.addEventListener('scroll',update);
+  restore();
+  ancestryObserver = new ResizeObserver(restore);
+  ancestryObserver.observe(grid);
+}
+let ancestryObserver;
 
 function changeBlock(study) {
   const changes = Array.isArray(study.changes) ? study.changes : [];
@@ -503,23 +1033,23 @@ function editPanel(key, study) {
   return `<dialog id="editor"><form class="editor" id="edit-form" data-study="${key}" data-revision="${study.revision}"><h2>编辑实验说明</h2><label>实验目的<textarea name="purpose" rows="2" maxlength="10000">${escape(study.purpose)}</textarea></label><label>整理后的要求<textarea name="requirement" rows="3" maxlength="10000">${escape(study.requirement)}</textarea></label><label>实验说明<textarea name="description" rows="2" maxlength="10000">${escape(study.description)}</textarea></label><label>上游实验<select name="parents" multiple size="4">${eligible.map(item => `<option value="${item}"${study.parents.includes(item) ? ' selected' : ''}>${escape(studies[item].name)}</option>`).join('')}</select></label><p id="edit-error" role="alert"></p><div class="editor-actions"><button type="button" class="button" data-action="close">取消</button><button class="button primary" type="submit">保存</button></div></form></dialog>`;
 }
 
-function resultSummary(study, primary) {
+function resultSummary(study, primary, section='results') {
   if (primary?.evaluations.length) {
     const checkpoint = primary.checkpoint?.sha ? ` · ${escape(primary.checkpoint.name)}
       <code title="${escape(primary.checkpoint.sha)}">${escape(primary.checkpoint.sha.slice(0, 12))}</code>` : '';
-    return `<section class="section" id="results"><div class="section-head"><h2>验证与测试</h2></div><div class="sheet result-summary"><div class="eval-grid">${primary.evaluations.map(row => `<div><h3>${row.split === 'test' ? '独立测试' : '验证'}</h3><span class="metric-number">${escape((row.metrics.metrics || row.metrics)[primary.metric] ?? '—')}</span><p>${escape(primary.metric)} · ${Number.isFinite(row.step) ? `第 ${int.format(row.step)} 步` : '评估步未记录'}</p></div>`).join('')}</div><div>${attachments(study)}<p><a href="${runLink(primary.id)}">${escape(primary.id)} ${arrow}</a> · ${escape(primary.host || '')}${checkpoint}</p></div></div></section>`;
+    return `<section class="section" id="${section}"><div class="section-head"><h2>验证与测试</h2></div><div class="sheet result-summary"><div class="eval-grid">${primary.evaluations.map(row => `<div><h3>${row.split === 'test' ? '独立测试' : '验证'}</h3><span class="metric-number">${escape((row.metrics.metrics || row.metrics)[primary.metric] ?? '—')}</span><p>${escape(primary.metric)} · ${Number.isFinite(row.step) ? `第 ${int.format(row.step)} 步` : '评估步未记录'}</p></div>`).join('')}</div><div>${attachments(study)}<p><a href="${runLink(primary.id)}">${escape(primary.id)} ${arrow}</a> · ${escape(primary.host || '')}${checkpoint}</p></div></div></section>`;
   }
   if (study.commonSteps) {
     const comparisons = study.commonSteps.map(([budget, step, difference]) =>
       `<span>${budget} 点档（${int.format(step)} 步）<strong>${valueLabel(difference)}</strong> 个百分点</span>`);
-    return `<section class="section sheet result-brief" id="results"><h2>实验结论</h2><p>${study.conclusion}</p>
+    return `<section class="section sheet result-brief" id="${section}"><h2>实验结论</h2><p>${study.conclusion}</p>
       <p class="comparison-note">各预算在最后共同评估步的指标平均差值</p>
       <div class="comparison-values">${comparisons.join('')}</div>${attachments(study)}</section>`;
   }
   const evaluations = study.evaluations
     ? `<div class="eval-grid">${study.evaluations.map(([split, miou, accuracy]) => `<div><h3>${split}</h3><span class="metric-number">${miou}</span><p>mIoU · 像素准确率 ${accuracy}</p></div>`).join('')}</div>`
     : `<div>${metricSummary(study)}<p>${escape(study.delta)}</p></div>`;
-  return `<section class="section" id="results"><div class="section-head"><h2>主要指标</h2></div><div class="sheet result-summary">${evaluations}<div><p>${escape(study.conclusion)}</p>${attachments(study)}</div></div></section>`;
+  return `<section class="section" id="${section}"><div class="section-head"><h2>主要指标</h2></div><div class="sheet result-summary">${evaluations}<div><p>${escape(study.conclusion)}</p>${attachments(study)}</div></div></section>`;
 }
 
 function renderLive() {
@@ -548,6 +1078,7 @@ async function fetchJSON(url, options) {
 
 async function refreshLive() {
   if (area !== 'research' || document.hidden || !studies?.[liveStudy] || refreshLive.pending) return;
+  if (currentKey() && currentKey() !== liveStudy) return;
   refreshLive.pending = true;
   const previous = liveSnapshot;
   try {
@@ -561,7 +1092,7 @@ async function refreshLive() {
   if (phaseChanged && currentKey() === liveStudy && details.has(liveStudy)) {
     void loadDetail(liveStudy, true);
   }
-  if ((view.querySelector('#latest-study, .active-strip') && previous?.running !== liveSnapshot.running)
+  if ((view.querySelector('#latest-study, .active-strip') && Boolean(previous?.running) !== Boolean(liveSnapshot.running))
       || (view.querySelector('#recent, #question-results') &&
           (phaseChanged || previous?.results_updated_at !== liveSnapshot.results_updated_at))) route(false);
   else renderLive();
@@ -587,7 +1118,11 @@ async function refreshCatalog() {
   if (studies && currentKey()) return;
   refreshCatalog.pending = true;
   try {
-    const next = await fetchJSON('/api/experiments');
+    const request = fetchJSON('/api/experiments');
+    // Direct links can fetch their run data while the catalogue is loading.
+    const key = currentKey();
+    if (!studies && key && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(key)) void loadDetail(key);
+    const next = await request;
     const changed = JSON.stringify(next.studies) !== JSON.stringify(studies) ||
       JSON.stringify(next.questions) !== JSON.stringify(questions);
     studies = next.studies;
@@ -595,7 +1130,11 @@ async function refreshCatalog() {
     questions = next.questions;
     aliases = next.aliases;
     catalogError = '';
-    if (changed) route(false);
+    if (changed && area === 'research') {
+      route(false);
+      const section = pathParts()[2];
+      if (section && currentKey()) document.getElementById(section)?.scrollIntoView();
+    }
     if (!liveSnapshot) void refreshLive();
   } catch (error) {
     catalogError = `实验目录暂时无法读取（${error.message}）`;
@@ -616,7 +1155,7 @@ async function loadDetail(key, reload = false) {
   } finally {
     detailLoading.delete(key);
   }
-  if (currentKey() === key && !document.getElementById('editor')?.open) {
+  if (studies && currentKey() === key && !document.getElementById('editor')?.open) {
     route(false, false);
     const section = pathParts()[2];
     if (section) document.getElementById(section)?.scrollIntoView();
@@ -636,26 +1175,35 @@ function experiment(key) {
   if (runs?.length && !runs.some(run => run.group === selectedControl)) selectedControl = runs[0].group;
   const charts = graphs(study, runs, detail?.primary);
   const running = key === liveStudy;
+  const jump = (section,label) => `<a href="${studyLink(key,section)}">${label} <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>`;
   const registeredRuns = detail?.runs?.filter(run => run.id !== detail?.primary?.id) || [];
   const error = detailErrors.get(key);
   const notice = error ? `<p role="alert">运行数据暂时无法读取（${escape(error)}）。 <button class="button" data-action="retry-detail">重试</button></p>` : '';
   return `${crumbs(question)}<div class="heading"><div><h1>${escape(study.name)}</h1><div class="summary-meta"><time datetime="${escape(study.date)}">${escape(study.date)}</time>${running ? '<span data-live-state></span>' : statusBadge(study.status)}${place(study.place)}<span>${escape(study.kind)}</span>${samples(study.samples)}</div></div>${study.editable ? '<button type="button" class="button" data-action="edit">编辑</button>' : ''}</div>
-  <div class="detail-top"><section class="sheet purpose"><h2>实验目的</h2><p>${escape(study.purpose)}</p>${study.requirement ? `<p class="muted">${escape(study.requirement)}</p>` : ''}${study.description ? `<p>${escape(study.description)}</p>` : ''}${study.request ? `<details><summary>原始提示词</summary><p>${escape(study.request)}</p></details>` : ''}</section>${lineage(key)}</div>
+  <nav class="jumpbar" aria-label="实验详情章节">
+    ${jump(running?'summary':'results',detail?.primary?.evaluations.length?'验证与测试':study.commonSteps?'实验结论':'主要指标')}
+    ${study.parents.length ? jump('ancestry','实验血缘') : ''}
+    ${running ? jump('results','运行结果与附件') : registeredRuns.length ? jump('records','运行明细') : ''}
+    ${running ? jump('progress','各组轮末进度') : ''}
+    ${!running && runs ? jump('runs','逐种子结果') : ''}
+    ${charts || running ? jump('curves','曲线') : ''}
+    ${running && runs ? jump('runs','逐种子结果') : ''}
+    ${running ? `<a href="${runLink(key)}">组合运行监控 ${arrow}</a>` : ''}
+    ${study.primary_run && (!running || study.primary_run !== key) ? `<a href="${runLink(study.primary_run)}">单次运行监控 ${arrow}</a>` : ''}
+  </nav>
+  ${notice}
+  <div class="detail-top">${resultSummary(study, detail?.primary, running?'summary':'results')}
+    <section class="sheet purpose"><h2>实验目的</h2><p>${escape(study.purpose)}</p>${study.requirement ? `<p class="muted">${escape(study.requirement)}</p>` : ''}${study.description ? `<p>${escape(study.description)}</p>` : ''}${study.request ? `<details><summary>原始提示词</summary><p>${escape(study.request)}</p></details>` : ''}</section></div>
   ${changeBlock(study)}
-  <nav class="jumpbar" aria-label="实验详情章节"><a href="${studyLink(key, 'results')}">${running ? '运行结果与附件' : detail?.primary?.evaluations.length ? '验证与测试' : study.commonSteps ? '实验结论' : '主要指标'} <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>
-  ${running ? `<a href="${studyLink(key, 'progress')}">各组轮末进度 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>` : ''}
-  ${!running && runs ? `<a href="${studyLink(key, 'runs')}">逐种子结果 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>` : ''}
-  ${charts || running ? `<a href="${studyLink(key, 'curves')}">曲线 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>` : ''}
-  ${running && runs ? `<a href="${studyLink(key, 'runs')}">逐种子结果 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-down"/></svg></a>` : ''}
-  ${running ? `<a href="${runLink(key)}">组合运行监控 ${arrow}</a>` : ''}
-  ${study.primary_run && (!running || study.primary_run !== key) ? `<a href="${runLink(study.primary_run)}">单次运行监控 ${arrow}</a>` : ''}</nav>
-  ${notice}${running ? `<section id="results" class="section">${registeredRuns.length ? campaignView.results(registeredRuns, true, '运行结果与附件') : '<div class="section-head"><h2>运行结果与附件</h2></div>'}${attachments(study)}</section><div id="full-ib-live"></div>${runs ? runTable(study, runs) : ''}` : `
-  ${resultSummary(study, detail?.primary)}${registeredRuns.length ? campaignView.results(registeredRuns) : ''}
-  ${runs ? runTable(study, runs) : ''}${charts}`}
+  ${lineage(key)}
+  ${registeredRuns.length || running ? `<div id="${running?'results':'records'}">${registeredRuns.length ? campaignView.results(registeredRuns,true,running?'运行结果与附件':'各次运行的登记结果') : '<div class="section-head"><h2>运行结果与附件</h2></div>'}${running?attachments(study):''}</div>`:''}
+  ${running?'<div id="full-ib-live"></div>':''}
+  ${runs ? runTable(study, runs) : ''}${running?'':charts}
   ${study.editable ? editPanel(key, study) : ''}`;
 }
 
 function route(scroll = true, requestDetail = true) {
+  ancestryObserver?.disconnect();
   if (area !== 'research') return;
   const [page = 'lineage', routeKey, section] = pathParts();
   if (!studies) {
@@ -668,7 +1216,11 @@ function route(scroll = true, requestDetail = true) {
   if (page === 'questions' && question) view.innerHTML = questionPage(question);
   else if (page === 'experiments' && Object.hasOwn(studies, key)) {
     if (key !== routeKey) history.replaceState(null, '', studyLink(key, section));
+    const oldGrid = view.querySelector('.lineage-grid');
+    const offset = oldGrid?.dataset.key === key ? oldGrid.scrollWidth-oldGrid.clientWidth-oldGrid.scrollLeft : 0;
     view.innerHTML = experiment(key);
+    const grid = view.querySelector('.lineage-grid');
+    if (grid) initAncestry(grid,key,offset);
     if (requestDetail) void loadDetail(key);
   } else if (page === 'experiments' || page === 'questions') {
     view.innerHTML = `<h1>记录不存在</h1><p>${escape(routeKey)}</p><a href="/roadmap">查看研究路线</a>`;
@@ -700,6 +1252,60 @@ function markNavigation(page, title) {
   }
 }
 
+let archiveSearch = '';
+let archiveSizeObserver;
+function archiveDirectory(index, dates, catalog) {
+  const nav = index.querySelector('nav');
+  const entries = [...nav.querySelectorAll('.archive-study')];
+  const current = nav.querySelector('[aria-current]');
+  const groups = new Map();
+  for (const item of entries) {
+    const id = item.querySelector('small').textContent;
+    const date = dates[id] || catalog[id]?.date || '日期未登记';
+    if (!groups.has(date)) groups.set(date,[]);
+    groups.get(date).push(item);
+    item.dataset.query = [id,item.querySelector('strong').textContent,catalog[id]?.name,date].join(' ').toLowerCase();
+  }
+  const tools = document.createElement('div');
+  tools.className = 'directory-tools';
+  tools.innerHTML = '<input type="search" placeholder="名称、ID 或日期" aria-label="搜索实验档案"><button class="plain-button">定位当前</button>';
+  nav.before(tools);
+  const input = tools.querySelector('input');
+  input.value = archiveSearch;
+  const locate = tools.querySelector('button');
+  locate.disabled = !current;
+  const counter = index.querySelector('.workspace-index-head span');
+  const ordered = [...groups].sort(([a],[b])=>a==='日期未登记'?1:b==='日期未登记'?-1:b.localeCompare(a));
+  function render() {
+    archiveSearch = input.value;
+    const query = input.value.trim().toLowerCase();
+    let count = 0;
+    nav.replaceChildren();
+    for (const [date,items] of ordered) {
+      const matches = items.filter(item=>item.dataset.query.includes(query));
+      if (!matches.length) continue;
+      const heading = document.createElement('h3');
+      heading.textContent = date+' · '+matches.length+' 项';
+      nav.append(heading,...matches);
+      count += matches.length;
+    }
+    counter.textContent = (query?count+' / ':'')+entries.length+' 项';
+    if (!count) nav.textContent = '没有匹配的实验';
+    nav.scrollTop = 0;
+  }
+  function reveal() {
+    if (!current?.isConnected) return;
+    nav.scrollTop += current.getBoundingClientRect().top-nav.getBoundingClientRect().top-36;
+  }
+  input.oninput = render;
+  input.onkeydown = e=>{if(e.key==='Enter') nav.querySelector('a')?.click();};
+  locate.onclick = ()=>{input.value=''; render(); reveal();};
+  render();
+  reveal();
+  archiveSizeObserver = new ResizeObserver(reveal);
+  archiveSizeObserver.observe(nav);
+}
+
 async function showArchive(study, doc) {
   const controller = new AbortController();
   archiveRequest = controller;
@@ -713,9 +1319,8 @@ async function showArchive(study, doc) {
     });
     if (!controller.signal.aborted) {
       view.innerHTML = data.html;
-      const item = view.querySelector('.archive-study[aria-current]');
-      if (item && item.parentElement.scrollWidth > item.parentElement.clientWidth)
-        item.parentElement.scrollLeft += item.getBoundingClientRect().left - item.parentElement.getBoundingClientRect().left;
+      const index = view.querySelector('.archive-index');
+      if (index) archiveDirectory(index,data.dates || {},data.names || studies || {});
     }
   } catch (error) {
     if (!controller.signal.aborted) {
@@ -725,6 +1330,8 @@ async function showArchive(study, doc) {
 }
 
 function navigateRoute() {
+  archiveSizeObserver?.disconnect();
+  ancestryObserver?.disconnect();
   stopRuntime?.();
   stopRuntime = undefined;
   archiveRequest?.abort();
@@ -775,6 +1382,7 @@ document.addEventListener('click', event => {
   if (url.origin !== location.origin || url.hash || url.pathname === '/history/file') return;
   if (!/^\/(?:lineage|recent|roadmap|runs|history|experiments|questions)(?:\/|$)/.test(url.pathname)) return;
   event.preventDefault();
+  if (view.querySelector('#overview')) saveLineage(lineageState);
   if (url.href !== location.href) history.pushState(null, '', url);
   navigateRoute();
 });

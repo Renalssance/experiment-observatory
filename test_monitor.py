@@ -235,6 +235,43 @@ class MonitorTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_incremental_inventory_tracks_changes_and_heartbeat(self):
+        from experiments import Experiments
+        from runtime import RuntimeRecords
+        from history import catalog
+        study = self.root/'trial-20261215'
+        run = study/'runs'/'first'
+        run.mkdir(parents=True)
+        (study/'experiment.json').write_text('{"name":"Trial"}')
+        (run/'run.json').write_text('{"id":"first"}')
+        monitor = run/'monitor.json'
+        monitor.write_text('{"status":"RUNNING","heartbeat":100}')
+        ex = Experiments((self.root,), None)
+        rt = RuntimeRecords(self.store, None, ex)
+        def first():
+            return next(row for row in rt.list()['records'] if row['id']=='first')
+        with patch('store.time.time', return_value=110):
+            self.assertEqual(first()['state'], 'RUNNING')
+        scan = ex.scan()
+        self.assertEqual(scan.archive, catalog(self.root))
+        from experiments import read_object
+        cached = scan.read(monitor, read_object)
+        self.assertIs(ex.scan().read(monitor, read_object), cached)
+        with patch('store.time.time', return_value=221):
+            self.assertEqual(first()['state'], 'STALE')
+        monitor.write_text('{"status":"COMPLETED"}')
+        self.assertEqual(first()['state'], 'COMPLETED')
+        (run/'val.jsonl').write_text('{}\n')
+        self.assertTrue(any(v.startswith('val.jsonl:') for v in first()['revision']))
+        second = study/'model'/'results'/'second'
+        second.mkdir(parents=True)
+        (second/'run.json').write_text('{"id":"second"}')
+        self.assertIn('second', ex.run_entries())
+        (second/'run.json').unlink()
+        self.assertNotIn('second', ex.run_entries())
+        monitor.unlink()
+        self.assertEqual(first()['state'], 'UNCONFIRMED')
+
     def test_corrupt_runtime_index_degrades_without_hiding_records(self):
         (self.root/'observatory-deleted-runs.json').write_text('{truncated', encoding='utf-8')
 

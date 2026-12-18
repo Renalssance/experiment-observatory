@@ -7,6 +7,53 @@ const vm = require('node:vm');
 const script = readFileSync(join(__dirname, 'preview.js'), 'utf8');
 const id = 'example-20261125';
 
+const catalog = Object.fromEntries(Object.entries({
+  a: [], b: ['a'], c: ['b'], d: ['c', 'a'], e: ['b'], f: ['e'], g: ['e'], h: ['f','g'], z: [],
+}).map(([id,parents]) => [id,{id, parents, date: id === 'd' ? '2026-12-15' : '2026-12-14'}]));
+function project(state, records = catalog) {
+  return vm.runInNewContext(script.slice(script.indexOf('function projectLineage('), script.indexOf('function overview()')) +
+    '\nprojectLineage(catalog, state)', {catalog:records, state});
+}
+test('longest path, alternate parent and unreachable endpoint', () => {
+  const state = {mode:'path', end:'d'};
+  const graph = project(state);
+  assert.deepEqual([...graph.core], ['a','b','c','d']);
+  assert.deepEqual([...graph.context], ['e']);
+  assert.deepEqual([...project({...state, via:{d:'a'}}).core], ['a','d']);
+  assert.ok(project({...state,start:'z'}).error);
+});
+test('folds count unique descendants and retain the connecting experiment', () => {
+  const state = {mode:'path',start:'b',end:'d'};
+  assert.equal(project(state).folds.get('e:down').hidden.size,3);
+  const branch = project({...state,branch:'e:down'});
+  assert.deepEqual([...branch.core].sort(),['e','f','g','h']);
+  assert.deepEqual([...branch.context],['b']);
+});
+test('date boundaries retain parents and stop at the original selection', () => {
+  const graph = project({mode:'time',from:'2026-12-15',to:'2026-12-15'});
+  assert.deepEqual([...graph.core],['d']);
+  assert.deepEqual([...graph.context].sort(),['a','c']);
+  assert.deepEqual([...graph.folds.get('c:up').hidden],['b']);
+});
+
+test('a folded detour is distinct from a direct edge and expands to both anchors', () => {
+  const data = {...catalog, d:{...catalog.d, parents:['a','h']}};
+  const state = {mode:'path',start:'a',end:'d',via:{d:'a'}};
+  const graph = project(state,data);
+  assert.deepEqual([...graph.bridges.get('h')],['b']);
+  assert.equal(graph.up.get('h').includes('b'),false);
+  const branch = project({...state,branch:'b:down'},data);
+  assert.deepEqual([...branch.context].sort(),['a','d']);
+  assert.equal(branch.bridges.size,0);
+});
+test('empty date range, unfiltered graph and a leaf with no hidden descendants', () => {
+  assert.ok(project({mode:'time',from:'2027-01-01'}).error);
+  assert.equal(project({mode:'all'}).visible.size,Object.keys(catalog).length);
+  const g = project({mode:'path',end:'c'});
+  assert.ok(g.context.has('d'));
+  assert.equal(g.folds.has('d:down'),false);
+});
+
 async function openDetail(changes) {
   const study = {
     id, name: '示例实验', parents: [], attachments: [], changes,
@@ -34,7 +81,8 @@ async function openDetail(changes) {
     },
   });
   await new Promise(setImmediate);
-  assert.ok(requests.includes(`/api/experiments/${id}`), 'direct navigation must request run details');
+  assert.equal(requests.filter(url=>url===`/api/experiments/${id}`).length, 1);
+  assert.equal(requests.some(url=>url.startsWith('/api/live/')),false);
   assert.match(view.innerHTML, /<h1>示例实验<\/h1>/);
   assert.match(view.innerHTML, /实验报告/);
   return view.innerHTML;
@@ -42,6 +90,9 @@ async function openDetail(changes) {
 
 test('a direct experiment URL renders text changes and its report link', async () => {
   const page = await openDetail(['每源固定 128 个位置', '比较宽度 < 32']);
+  assert.ok(page.indexOf('id="results"') > 0);
+  assert.ok(page.indexOf('id="results"') < page.indexOf('实验目的'));
+  assert.ok(page.indexOf('实验目的') < page.indexOf('关键改动'));
   assert.match(page, /<li>每源固定 128 个位置<\/li>/);
   assert.match(page, /<li>比较宽度 &lt; 32<\/li>/);
 });
@@ -54,7 +105,7 @@ test('existing tabular experiment changes still render as a comparison', async (
 
 test('comparison legends use the plotted group colors and statuses retain their meaning', () => {
   const helpers = script.slice(0, script.indexOf("document.addEventListener('click'"));
-  const ctx = vm.createContext({document: {getElementById() {}}});
+  const ctx = vm.createContext({document: {getElementById() {return {addEventListener() {}}}, addEventListener() {}}});
   vm.runInContext(helpers, ctx);
   const legend = vm.runInContext("legend(['no_ib','full_ib'])", ctx);
   assert.match(legend, /data-group="no_ib"[^<]*><svg[^>]*><path[^>]*stroke="var\(--steel\)"/);
@@ -71,7 +122,7 @@ test('a failed sample stays separate from the completed comparison run', () => {
       {group: 'batch', state: 'FAILED', points: [[50, 33.28]]},
       {group: 'single', state: 'COMPLETED', points: [[100, 29.82]]},
     ]};
-  const ctx = vm.createContext({document: {getElementById() {}}, study});
+  const ctx = vm.createContext({document: {getElementById() {return {addEventListener() {}}}, addEventListener() {}}, study});
   vm.runInContext(helpers, ctx);
   const summary = vm.runInContext('metricSummary(study)', ctx);
   const [completed, partial] = summary.split('未完成运行的最近采样');

@@ -9,6 +9,10 @@
 .runtime-controls input { margin: 0; }
 
 .runtime-filter { padding: 10px 12px 6px; }
+.runtime-state-tools { display:flex; align-items:center; gap:6px; margin-top:8px; font-size:12px; }
+.runtime-state-tools select { min-width:0; flex:1; border:1px solid var(--line); border-radius:7px; padding:6px; font:inherit; color:var(--accent); background:white; }
+.runtime-state-tools button { flex:none; font:inherit; }
+.runtime-state-tools button:hover { background:var(--accent-soft); }
 .runtime-filter input {
   width: 100%;
   padding: 7px 9px;

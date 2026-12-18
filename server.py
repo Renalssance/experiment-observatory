@@ -14,7 +14,7 @@ from threading import Event, Thread
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from store import Store
-from history import archive_content, catalog, is_asset, publication_updates, url as archive_url
+from history import archive_content, is_asset, publication_updates, url as archive_url
 from live import LiveExperiment
 from runtime import RuntimeRecords
 from experiments import Experiments, RevisionConflict
@@ -30,7 +30,7 @@ STATIC_FILES = {
     '/app.js': 'static/app.js',
 }
 PAGE_ROUTE = re.compile(r'/(?:lineage|recent|roadmap|runs(?:/[^/]+)?|history(?:/[^/]+)?'
-                        r'|experiments/[^/]+(?:/(?:results|runs|progress|curves))?|questions/[^/]+)?/?')
+                        r'|experiments/[^/]+(?:/(?:summary|results|records|ancestry|runs|progress|curves))?|questions/[^/]+)?/?')
 
 
 def workspace(demo=False):
@@ -52,7 +52,8 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                     self.respond_headers('image/x-icon', 0, 204)
                     return
                 if route in ('/api/history', '/history/file'):
-                    studies = catalog(*history_roots)
+                    snapshot = experiments.scan()
+                    studies = snapshot.archive
                     query = parse_qs(request.query)
                     study = query.get('study', [''])[0]
                     doc = query.get('doc', [''])[0]
@@ -61,9 +62,12 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                         if not path or not is_asset(path):
                             raise ValueError('Unknown attachment')
                         return self.file(path)
+                    index = experiments.index(snapshot)
                     main = archive_content(studies, study, doc, live_study=live.directory.name if live else None,
-                                           runtime_links=runtime.archive_links())
-                    return self.json({'html': main})
+                                           runtime_links=runtime.archive_links(snapshot, index), snapshot=snapshot)
+                    return self.json({'html': main,
+                                      'dates': {k: v['date'] for k, v in index['studies'].items()},
+                                      'names': {k: {'name': v['name']} for k, v in index['studies'].items()}})
                 if route == '/legacy':
                     query = parse_qs(request.query)
                     run = query.get('run', [''])[0]
@@ -95,7 +99,8 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                 if route == '/api/runtime':
                     return self.json(runtime.list())
                 if route == '/api/study-updates':
-                    return self.json(publication_updates(catalog(*history_roots)))
+                    snapshot = experiments.scan()
+                    return self.json(publication_updates(snapshot.archive, snapshot))
                 if live and route == f'/api/live/{live.directory.name}':
                     return self.json(live.snapshot)
                 if route == '/api/runs':
@@ -108,11 +113,12 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                     try:
                         detail = store.detail(run_id)
                     except ValueError:
-                        run, directory = experiments.run_entries()[run_id]
+                        snapshot = experiments.scan()
+                        run, directory = experiments.run_entries(snapshot=snapshot)[run_id]
                         if run['native_series']:
                             detail = experiments.native_run(run, directory)
                         else:
-                            detail = next(item for item in experiments.detail(run['study_id'])['runs'] if item['id'] == run_id)
+                            detail = next(item for item in experiments.detail(run['study_id'], snapshot=snapshot)['runs'] if item['id'] == run_id)
                     return self.json(detail)
                 if route.startswith('/api/artifacts/'):
                     parts = route[len('/api/artifacts/'):].split('/')

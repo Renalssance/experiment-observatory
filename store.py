@@ -17,6 +17,19 @@ def strict_json(text):
     return json.loads(text, parse_constant=reject, parse_float=parse_float)
 
 
+def monitor_state(monitor, status, metadata):
+    state = monitor.get('status', status.get('status', metadata.get('status', metadata.get('state', 'UNCONFIRMED'))))
+    if state == 'RUNNING':
+        heartbeat = monitor.get('heartbeat')
+        if not isinstance(heartbeat, (float, int)):
+            return 'UNCONFIRMED'
+        return 'RUNNING' if time.time()-heartbeat <= 120 else 'STALE'
+    return state
+
+
+REVISION_FILES = ('status.json', 'monitor.json', 'train.jsonl', 'val.jsonl', 'telemetry.jsonl')
+
+
 class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -146,17 +159,14 @@ class Store:
         monitor = self.read(directory, 'monitor.json', warnings)
         metadata = self.read(directory, 'run.json', warnings)
         source = self.read(directory, 'observatory-import.json', warnings)
-        state = monitor.get('status', status.get('status', metadata.get('status', metadata.get('state', 'UNCONFIRMED'))))
-        if state == 'RUNNING':
-            heartbeat = monitor.get('heartbeat')
-            state = ('RUNNING' if time.time()-heartbeat <= 120 else 'STALE') if isinstance(heartbeat, (float, int)) else 'UNCONFIRMED'
+        state = monitor_state(monitor, status, metadata)
         result = dict(id=name, state=state, status=status, monitor=monitor,
                        host=metadata.get('host') or source.get('host') or monitor.get('host'),
                        config=monitor.get('config') or status.get('config') or metadata.get('config') or {}, warnings=warnings,
                       modified=directory.stat().st_mtime)
         if not series:
             result['revision'] = []
-            for filename in ('status.json', 'monitor.json', 'train.jsonl', 'val.jsonl', 'telemetry.jsonl'):
+            for filename in REVISION_FILES:
                 try:
                     stat = self.file(directory, filename).stat()
                 except (OSError, ValueError):

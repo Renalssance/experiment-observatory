@@ -7,7 +7,8 @@ import re
 from datetime import datetime
 from threading import Lock
 
-from history import REPORTS, STUDY, catalog, is_asset, publication_updates, url
+from history import REPORTS, STUDY, is_asset, publication_updates, url
+from inventory import InventoryReader, entries
 from recorder import atomic_json
 from store import Store, strict_json
 
@@ -47,27 +48,27 @@ class Experiments:
         self.lock = Lock()
         self.stores = {}
 
+        self.reader = InventoryReader()
+
     def directories(self):
         for root in self.roots:
-            if not root.is_dir():
-                continue
-            for path in root.iterdir():
-                if not valid_id(path.name):
-                    continue
-                try:
-                    if not path.is_symlink() and path.is_dir() and (STUDY.fullmatch(path.name)
-                            or (path/'experiment.json').is_file()):
+            for name, info in entries(root):
+                if info is None and valid_id(name):
+                    path = root/name
+                    if STUDY.fullmatch(name) or (path/'experiment.json').is_file():
                         yield path
-                except OSError:
-                    continue
 
-    def index(self):
-        paths = {p.name: p for p in self.directories()}
-        archived = catalog(*self.roots)
-        publications = publication_updates(archived)
+    def scan(self, *, fresh=False):
+        return self.reader.scan(self.directories, fresh=fresh)
+
+    def index(self, snapshot=None):
+        snapshot = snapshot or self.scan()
+        paths = {p.name: p for p in snapshot.folders}
+        archived = snapshot.archive
+        publications = publication_updates(archived, snapshot)
         studies = {}
         for key, path in paths.items():
-            manifest = read_object(path/'experiment.json')
+            manifest = snapshot.read(path/'experiment.json', read_object, {})
             if not manifest and key not in archived:
                 continue
             if manifest and manifest.get('id', key) != key:
@@ -75,7 +76,7 @@ class Experiments:
                 continue
             files = archived.get(key, {})
             publication = publications.get(key, {})
-            state = read_object(path/'status.json')
+            state = snapshot.read(path/'status.json', read_object, {})
             record = {**manifest, 'id': key}
             record.pop('runs', None)
             date = STUDY.fullmatch(key)
@@ -105,7 +106,7 @@ class Experiments:
             record['archive_available'] = key in archived
             record['editable'] = bool(manifest)
             if record['editable']:
-                edits = read_object(path/'observatory-edit.json')
+                edits = snapshot.read(path/'observatory-edit.json', read_object, {})
                 record.update({field: edits[field] for field in EDITABLE if field in edits})
                 fingerprint = json.dumps([manifest, edits], sort_keys=True, ensure_ascii=False).encode()
                 record['revision'] = hashlib.sha256(fingerprint).hexdigest()
@@ -122,22 +123,20 @@ class Experiments:
         return dict(studies=studies, questions=questions, aliases=route.get('aliases', {}),
                     live_study=self.live.directory.name if self.live else None)
 
-    def run_entries(self, study=None):
+    def run_entries(self, study=None, snapshot=None):
+        snapshot = snapshot or self.scan()
         runs = {}
-        for folder in self.directories():
+        for folder, directories in snapshot.runs.items():
             if study and folder.name != study:
                 continue
-            patterns = ('*/run.json', 'runs/*/run.json', 'results/*/run.json', '*/results/*/run.json')
-            for path in sorted({path for pattern in patterns for path in folder.glob(pattern)}):
-                if not path.resolve().is_relative_to(folder.resolve()):
-                    continue
-                run = read_object(path)
+            for directory in sorted(directories):
+                run = snapshot.read(directory/'run.json', read_object, {})
                 key = run.get('id', run.get('run_id'))
                 if not valid_id(key) or run.get('experiment_id', folder.name) != folder.name:
                     continue
-                status = read_object(path.parent/'status.json')
-                selected = read_object(path.parent/'selected.json')
-                native = any((path.parent/name).is_file() for name in ('monitor.json', 'train.jsonl', 'val.jsonl'))
+                status = snapshot.read(directory/'status.json', read_object, {})
+                selected = snapshot.read(directory/'selected.json', read_object, {})
+                native = any(directory/name in snapshot.files for name in ('monitor.json', 'train.jsonl', 'val.jsonl'))
                 record = {**run, 'id': key, 'study_id': folder.name, 'native_series': native,
                              'state': status.get('status') or status.get('phase') or run.get('state')
                              or run.get('status') or ('COMPLETED' if selected else 'UNCONFIRMED'),
@@ -145,11 +144,11 @@ class Experiments:
                              'updated_at': status.get('time')}
                 previous = runs.get(key)
                 if not previous or native or not previous[0]['native_series']:
-                    runs[key] = (record, path.parent)
+                    runs[key] = (record, directory)
         return runs
 
-    def registered_runs(self, study=None):
-        return [record for record, _ in self.run_entries(study).values()]
+    def registered_runs(self, study=None, snapshot=None):
+        return [record for record, _ in self.run_entries(study, snapshot).values()]
 
     def native_store(self, directory):
         container = directory.parent
@@ -166,12 +165,13 @@ class Experiments:
                 'host': record.get('host') or result['host'],
                 'state': record['state'] if result['state'] == 'UNCONFIRMED' else result['state']}
 
-    def detail(self, key, *, index=None, store=None):
-        data = index if index is not None else self.index()
+    def detail(self, key, *, index=None, store=None, snapshot=None):
+        snapshot = snapshot or self.scan()
+        data = index if index is not None else self.index(snapshot)
         if key not in data['studies']:
             raise KeyError(key)
         record = dict(data['studies'][key])
-        runs = self.registered_runs(key)
+        runs = self.registered_runs(key, snapshot)
         if record.get('primary_run') and store:
             try:
                 primary = store.detail(record['primary_run'])
@@ -194,7 +194,7 @@ class Experiments:
                 record['primary']['validation'] = [[row['step'], row.get('metrics', row)[metric]] for row in primary['val']
                                                    if type(row.get('step')) in (int,float) and
                                                    type(row.get('metrics', row).get(metric)) in (int,float)]
-        folder = next((path for path in reversed(list(self.directories())) if path.name == key), None)
+        folder = next((path for path in reversed(snapshot.folders) if path.name == key), None)
         if folder:
             if key == 'full-ib-20261125':
                 test = read_object(folder/'test.json')
@@ -245,7 +245,7 @@ class Experiments:
 
     def edit(self, key, body):
         with self.lock:
-            data = self.index()
+            data = self.index(self.scan(fresh=True))
             record = data['studies'].get(key)
             if not record or not record['editable']:
                 raise KeyError(key)
@@ -274,4 +274,4 @@ class Experiments:
             folder = next(path for path in reversed(list(self.directories())) if path.name == key)
             path = folder/'observatory-edit.json'
             atomic_json(path, {**read_object(path), **changes})
-            return self.index()['studies'][key]
+            return self.index(self.scan(fresh=True))['studies'][key]

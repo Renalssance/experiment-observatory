@@ -4,7 +4,8 @@ from urllib.parse import quote, urlencode
 
 from history import url as archive_url
 from recorder import atomic_json
-from store import strict_json
+from store import strict_json, monitor_state, REVISION_FILES
+from experiments import read_object
 
 
 class RuntimeRecords:
@@ -15,7 +16,27 @@ class RuntimeRecords:
         self.path = store.root / 'observatory-deleted-runs.json'
         self.lock = Lock()
 
-    def _records(self, index=None):
+    @staticmethod
+    def _summary(snapshot, directory, run):
+        def metadata(name):
+            path = directory/name
+            info = snapshot.files.get(path)
+            if not info or info.st_size > 2_000_000:
+                return {}
+            return snapshot.read(path, read_object, {})
+
+        monitor = metadata('monitor.json')
+        state = monitor_state(monitor, metadata('status.json'), metadata('run.json'))
+        revision = []
+        for name in REVISION_FILES:
+            info = snapshot.files.get(directory/name)
+            if info:
+                revision.append(f'{name}:{info.st_mtime_ns}:{info.st_size}')
+        return dict(state=run['state'] if state == 'UNCONFIRMED' else state,
+                    host=run.get('host') or metadata('observatory-import.json').get('host') or monitor.get('host'),
+                    monitor=monitor, revision=revision)
+
+    def _records(self, index=None, snapshot=None):
         for run in self.store.runs():
             run_id = run['id']
             started = run['monitor'].get('started')
@@ -26,17 +47,12 @@ class RuntimeRecords:
                        data_url='/api/runs/' + quote(run_id, safe=''),
                        detail_url=None, archive_url=None)
         if self.experiments:
-            for run, directory in self.experiments.run_entries().values():
+            snapshot = snapshot or self.experiments.scan()
+            for run, directory in self.experiments.run_entries(snapshot=snapshot).values():
                 key = run['study_id']
                 study = (index or {}).get('studies', {}).get(key, {})
                 native = run['native_series']
-                if native:
-                    try:
-                        source = self.experiments.native_run(run, directory, series=False)
-                    except (OSError, ValueError):
-                        source = {}
-                else:
-                    source = {}
+                source = self._summary(snapshot, directory, run) if native else {}
                 yield dict(id=run['id'], name=run.get('name') or run.get('group') or run['id'],
                            kind='baseline' if native else 'registered', study_id=key,
                            state=source.get('state', run['state']), host=source.get('host', run.get('host')),
@@ -68,7 +84,7 @@ class RuntimeRecords:
             raise ValueError('Invalid runtime index')
         return deleted
 
-    def list(self):
+    def list(self, snapshot=None, index=None):
         warnings = []
         try:
             with self.lock:
@@ -76,9 +92,10 @@ class RuntimeRecords:
         except (OSError, ValueError):
             deleted = []
             warnings.append('隐藏记录索引无法读取，暂时显示全部运行。')
-        index = self.experiments.index() if self.experiments else None
+        snapshot = snapshot or (self.experiments.scan() if self.experiments else None)
+        index = index or (self.experiments.index(snapshot) if self.experiments else None)
         studies = index['studies'] if index else {}
-        runs = {record['id']: record for record in self._records(index)}
+        runs = {record['id']: record for record in self._records(index, snapshot)}
         for record in runs.values():
             study_id = record['study_id']
             fallback = ('本地运行' if study_id == 'local' else
@@ -104,6 +121,6 @@ class RuntimeRecords:
                 return
             atomic_json(self.path, deleted)
 
-    def archive_links(self):
+    def archive_links(self, snapshot=None, index=None):
         return {record['study_id']: '/runs?' + urlencode({'study': record['study_id']})
-                for record in self.list()['records']}
+                for record in self.list(snapshot, index)['records']}

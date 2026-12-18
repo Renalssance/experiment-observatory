@@ -56,7 +56,7 @@ def documents(files):
                   key=lambda k:(DOCS.index(Path(k).name) if Path(k).name in DOCS else len(DOCS),k))
 
 
-def publication_updates(studies):
+def publication_updates(studies, snapshot=None):
     updates = {}
     for study, files in studies.items():
         reports = [key for key in documents(files) if files[key].name in REPORTS]
@@ -64,7 +64,7 @@ def publication_updates(studies):
         for path in files.values():
             if path.name in REPORTS or (is_asset(path) and path.name != 'status.json'):
                 try:
-                    timestamps.append(path.stat().st_mtime)
+                    timestamps.append((snapshot.files[path] if snapshot else path.stat()).st_mtime)
                 except OSError:
                     continue
         record = {}
@@ -132,7 +132,9 @@ def render_doc(source, study, key, files):
     return ''.join(parts)
 
 
-def archive_content(studies, study, doc, live_study=None, runtime_links=None):
+def archive_content(studies, study, doc, live_study=None, runtime_links=None, snapshot=None):
+    def heading_for(path):
+        return snapshot.read(path, title) if snapshot else title(path)
     if not study:study=next(iter(studies),'')
     if study and study not in studies:raise ValueError('Unknown study')
     files=studies.get(study,{})
@@ -142,7 +144,7 @@ def archive_content(studies, study, doc, live_study=None, runtime_links=None):
     links=[]
     for name,items in studies.items():
         published=documents(items)
-        heading=title(items[published[0]]) if published else name
+        heading=heading_for(items[published[0]]) if published else name
         current = ' aria-current="page"' if name == study else ''
         links.append(f'<a class="archive-study" href="{escape(url(name))}"{current}><strong>{escape(heading)}</strong><small>{escape(name)}</small></a>')
     state=''
@@ -153,7 +155,7 @@ def archive_content(studies, study, doc, live_study=None, runtime_links=None):
         except (OSError,ValueError):pass
     tabs = []
     for key in docs:
-        name = title(files[key])
+        name = heading_for(files[key])
         label = DOC_LABELS.get(key, name)
         current = ' aria-current="page"' if key == doc else ''
         tabs.append(f'<a href="{escape(url(study, key))}" title="{escape(name)}"{current}>{escape(label)}</a>')
