@@ -152,6 +152,130 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(self.store.detail('pilot')['train'], [])
 
 
+    def test_summary_defaults_and_test_visibility(self):
+        from charts import attach_charts
+        self.put('val.jsonl', {'split': 'validation', 'step': 0, 'accuracy': 0, 'ce': 1.25})
+        for dataset in ('CIFAR-10', 'Tiny ImageNet'):
+            detail = self.store.detail('pilot')
+            attach_charts(detail, self.run, self.root, {'dataset': dataset})
+            cards = {item['id']: item for item in detail['summaries']}
+            self.assertEqual(list(cards), ['validation', 'ce', 'progress', 'memory'])
+            self.assertEqual(cards['validation']['value'], 0)
+            self.assertEqual(cards['validation']['step'], 0)
+            self.assertEqual(cards['ce']['value'], 1.25)
+        self.put('test.json', {'step': 8, 'accuracy': .75})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, self.root, {'dataset': 'Tiny ImageNet'})
+        self.assertEqual(detail['summaries'][1]['value'], .75)
+        self.assertEqual(detail['summaries'][1]['step'], 8)
+        self.assertEqual(detail['charts'][3]['step'], 8)
+
+    def test_summary_segmentation_uses_recorded_metric(self):
+        from charts import attach_charts
+        self.put('status.json', {'validation': {'miou_fixed19_absent_zero': .6,
+                 'miou_present_union': .75}, 'best_fixed19_miou': .6})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, self.root, {'dataset': 'PASTIS-HD'})
+        cards = {c['id']: c for c in detail['summaries']}
+        self.assertEqual(cards['validation']['value'], .6)
+        self.assertEqual(cards['validation']['field'], 'miou_fixed19_absent_zero')
+        self.assertNotIn('value', cards['pixels'])
+        self.assertNotIn('testing', cards)
+
+    def test_yaml_summary_only_order_overrides_and_missing(self):
+        from charts import attach_charts
+        path = self.root/'charts.yaml'
+        path.write_text("summaries:\n  datasets:\n    demo:\n"
+                        "      a: {title: A, source: train_diag, field: score}\n"
+                        "      b: {title: B, source: test, field: metric}\n"
+                        "      bad: {title: C, source: train, field: loss, precision: -4}\n"
+                        "  experiments:\n    pilot:\n"
+                        "      a: {title: New, source: train_diag, field: score, precision: 3, unit: fraction}\n"
+                        "      d: {title: D, source: train, field: loss}\n")
+        self.put('train_diag.jsonl', {'step': 9, 'score': .87654})
+        self.put('train.jsonl', {'step': 10, 'loss': .42})
+        detail = self.store.detail('pilot')
+        with patch('charts.REGISTRY', path):
+            attach_charts(detail, self.run, self.run, {'dataset': 'demo'})
+        self.assertEqual(detail['charts'], [])
+        cards = detail['summaries']
+        self.assertEqual([c['id'] for c in cards], ['a', 'b', 'd'])
+        self.assertEqual((cards[0]['title'], cards[0]['precision'], cards[0]['value']), ('New', 3, .87654))
+        self.assertNotIn('value', cards[1])
+        self.assertEqual(cards[2]['value'], .42)
+        self.assertIn('summaries.bad', detail['warnings'][0])
+
+    def test_dataset_charts_and_missing_test(self):
+        from charts import attach_charts
+        self.put('run.json', {'dataset': 'CIFAR-10'})
+        self.put('val.jsonl', {'step': 10, 'accuracy': .83, 'split': 'validation'})
+        self.put('train_diag.jsonl', {'step': 10, 'accuracy': 0})
+        self.put('confusion_matrix.json', {'matrix': [[1, 3], [0, 2]]})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, self.root, {'dataset': 'CIFAR-10'})
+        cards = {c['id']: c for c in detail['charts']}
+        self.assertEqual(list(cards), ['loss', 'validation', 'training', 'testing', 'ablation', 'confusion'])
+        self.assertEqual(detail['train_diag'][0]['accuracy'], 0)
+        self.assertEqual(cards['testing']['bars'], [])
+        self.assertEqual(cards['ablation']['bars'], [])
+        self.assertEqual(cards['confusion']['matrix'], [[1, 3], [0, 2]])
+        self.assertEqual(detail['evaluations'][0]['metrics']['accuracy'], .83)
+        self.assertEqual(detail['warnings'], [])
+        other = {}
+        attach_charts(other, self.run, self.root, {'dataset': 'different'})
+        self.assertNotIn('charts', other)
+
+    def test_test_only_log_does_not_become_validation(self):
+        from charts import attach_charts
+        self.put('val.jsonl', {'step': 42, 'accuracy': .72, 'split': 'test'})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, self.root, {'dataset': 'cifar10'})
+        self.assertEqual([e['split'] for e in detail['evaluations']], ['test'])
+        self.assertEqual(detail['charts'][3]['bars'], [['测试集', .72]])
+        self.assertEqual(detail['charts'][3]['step'], 42)
+
+    def test_chart_overrides_filter_matrix_and_keep_units(self):
+        from charts import attach_charts
+        study = self.root/'diagnostics'
+        study.mkdir()
+        (study/'by_class.csv').write_text(
+            'group,split,channel,category,total,pred_0,pred_1\n'
+            'a,validation,nominal,1,5,3,2\nb,validation,nominal,0,5,4,1\n'
+            'a,validation,nominal,0,5,1,4\na,test,nominal,0,5,5,0\n')
+        (study/'contrasts.csv').write_text('group,contrast,delta_pp\na,test,-2.5\nb,skip,nan\n')
+        detail = {}
+        path = self.root/'charts.yaml'
+        path.write_text('''experiments:
+  diagnostics:
+    ablation: {type: bars, title: Gap, file: contrasts.csv, field: delta_pp, labels: [group, contrast], unit: pp}
+    confusion: {type: matrix, title: Matrix, file: by_class.csv, match: {group: "$group", split: validation, channel: nominal}}
+''')
+        with patch('charts.REGISTRY', path):
+            attach_charts(detail, self.run, study, {'dataset': 'custom', 'group': 'a'})
+        cards = {c['id']: c for c in detail['charts']}
+        self.assertEqual(cards['confusion']['matrix'], [[1, 4], [3, 2]])
+        self.assertEqual(cards['ablation']['bars'], [['group a · contrast test', -2.5]])
+        self.assertEqual(cards['ablation']['unit'], 'pp')
+        self.assertFalse(detail['warnings'])
+
+    def test_yaml_reload_and_invalid_paths(self):
+        from charts import attach_charts
+        path = self.root/'charts.yaml'
+        with patch('charts.REGISTRY', path):
+            path.write_text("datasets:\n  demo:\n    a: {type: image, title: A, file: ../secret.png}\n"
+                            "    b: {type: image, title: B, file: curve.png}\n")
+            (self.run/'curve.png').write_bytes(b'example')
+            detail = {}
+            attach_charts(detail, self.run, self.root, {'dataset': 'demo'})
+            self.assertNotIn('image', detail['charts'][0])
+            self.assertEqual(detail['charts'][1]['image'], 'curve.png')
+            self.assertEqual(len(detail['warnings']), 1)
+            path.write_text('datasets: [')
+            detail = self.store.detail('pilot')
+            attach_charts(detail, self.run, self.root, {'dataset': 'demo'})
+            self.assertEqual([c['id'] for c in detail['charts']], ['a', 'b'])
+            self.assertIn('charts.yaml', detail['warnings'][0])
+
     def test_numeric_overflow_is_isolated_to_its_record(self):
         (self.run/'status.json').write_text('{"status":"RUNNING","overflow":1e999}', encoding='utf-8')
         result = self.store.runs()
@@ -178,6 +302,9 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual({r['id'] for r in get('/api/runs')}, {'pilot', 'cpu-bench'})
             self.assertEqual(get('/api/runs/pilot')['train'][0]['loss'], .21)
             bench = get('/api/runs/cpu-bench')
+            self.assertEqual(bench['primary_metric'], 'p95_ms')
+            self.assertEqual(bench['summaries'][0]['value'], 12.4)
+            self.assertEqual([c['type'] for c in bench['charts']], ['auto'])
             self.assertEqual(bench['val'][0]['metrics'], {'p95_ms': 12.4})
             self.assertEqual(bench['train'], [])
             self.assertEqual(bench['state'], 'COMPLETED')
@@ -188,6 +315,42 @@ class MonitorTests(unittest.TestCase):
             worker.join()
             server.server_close()
 
+
+    def test_demo_registry_and_nested_metrics(self):
+        from charts import attach_charts
+        from demo import populate
+        with tempfile.TemporaryDirectory() as folder:
+            _, studies = populate(Path(folder))
+            for key, run_id, expected in [('classification', 'classifier-tuned', 91.89),
+                                          ('latency', 'latency-batch', 33.28),
+                                          ('retrieval', 'retrieval-hybrid', 84.41)]:
+                directory = studies/key/'runs'/run_id
+                store = Store(directory.parent)
+                detail = store.detail(run_id)
+                attach_charts(detail, directory, studies/key, store.read(directory, 'run.json', []))
+                self.assertEqual(detail['summaries'][0]['value'], expected)
+                cards = {c['id']: c for c in detail['charts']}
+                self.assertEqual(cards['comparison']['bars'][-1][1], expected)
+                if key == 'classification':
+                    self.assertEqual(cards['confusion']['matrix'], [[4594, 406], [405, 4595]])
+
+    def test_matrix_file_keeps_test_score_and_step(self):
+        from charts import attach_charts
+        self.put('status.json', {'test': {'accuracy': .88}, 'test_step': 31})
+        self.put('test.json', {'confusion_matrix': [[44, 6], [6, 44]]})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, None, {'dataset': 'cifar10'})
+        self.assertEqual(detail['summaries'][1]['value'], .88)
+        self.assertEqual(detail['charts'][3]['step'], 31)
+        self.assertEqual(detail['charts'][5]['matrix'][0], [44, 6])
+
+    def test_registered_summary_without_native_series(self):
+        from charts import attach_charts
+        self.put('test.json', {'split': 'test', 'step': 7, 'metrics': {'accuracy': .5}})
+        data = {'id': 'record', 'validation': {'metrics': {'accuracy': .65}}}
+        attach_charts(data, self.run, None, {**data, 'dataset': 'cifar10'})
+        self.assertEqual([s['value'] for s in data['summaries'][:2]], [.65, .5])
+        self.assertEqual(data['charts'][3]['bars'][0][1], .5)
 
     def test_registered_runs_and_revision_checked_edit(self):
         root = self.root/'experiments'

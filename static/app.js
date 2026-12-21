@@ -144,16 +144,21 @@ function mountRuntime(root, runId, studyId) {
   }
 
   function svgElement(tag, attrs={}){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v]of Object.entries(attrs))e.setAttribute(k,v);return e;}
-  function chart(id, series, percent=false, join=0){
-    const box=$(id);box.replaceChildren();
+  function chart(box, series, percent=false, join=0){
+    box.replaceChildren();
     const all=series.flatMap(s=>s.points).filter(p=>finite(p.x)&&finite(p.y));
-    if(!all.length){box.append(el('div','empty','暂无逐步记录 · 旧实验可能未采集此指标'));return;}
-    const svg=svgElement('svg',{viewBox:'0 0 560 240',role:'img','aria-label':id==='loss-chart'?'训练损失曲线':id==='iou-chart'?'验证指标曲线':series[0]?.name || '指标曲线'});
-    const xmax=Math.max(1,...all.map(p=>p.x));
+    if(!all.length){box.append(el('div','empty','暂无数据'));return;}
+    const svg=svgElement('svg',{viewBox:'0 0 560 240',role:'img','aria-label':box.parentElement.querySelector('h3').textContent});
+    const xmax=all.reduce((m,p)=>Math.max(m,p.x),1);
     const {ymin, range, Y} = chartYScale(all);
     const X=x=>48+x/xmax*494;
     for(let i=0;i<5;i++){const y=ymin+i*range/4;svg.append(svgElement('line',{x1:48,y1:Y(y),x2:542,y2:Y(y),class:'grid'}));const t=svgElement('text',{x:40,y:Y(y)+3,'text-anchor':'end'});t.textContent=y.toFixed(range<1?2:1)+(percent?'%':'');svg.append(t);}
-    for(let i=0;i<5;i++){const x=xmax*i/4,t=svgElement('text',{x:X(x),y:224,'text-anchor':'middle'});t.textContent=Math.round(x);svg.append(t);}
+    const ticks=Math.min(4,Math.ceil(xmax));
+    for(let i=0;i<=ticks;i++){
+      const x=xmax*i/ticks,t=svgElement('text',{x:X(x),y:224,'text-anchor':'middle'});
+      t.textContent=Math.round(x);
+      svg.append(t);
+    }
     const axis=svgElement('text',{x:542,y:238,'text-anchor':'end'});axis.textContent=join?'累计训练步数':'本次运行步数';svg.append(axis);
     if(join){
       svg.append(svgElement('line',{x1:X(join),y1:26,x2:X(join),y2:202,stroke:colors[0],'stroke-dasharray':'5 4'}));
@@ -163,9 +168,210 @@ function mountRuntime(root, runId, studyId) {
     series.forEach((s,i)=>{const points=s.points.filter(p=>finite(p.x)&&finite(p.y));if(!points.length)return;svg.append(svgElement('polyline',{points:points.map(p=>`${X(p.x)},${Y(p.y)}`).join(' '),stroke:colors[i%3],class:'trace'}));
       // Native SVG titles expose exact values without a chart dependency.
       const stride=Math.max(1,Math.ceil(points.length/400));points.filter((p,j)=>j%stride===0||j===points.length-1).forEach(p=>{const dot=svgElement('circle',{cx:X(p.x),cy:Y(p.y),r:3,fill:colors[i%3],'fill-opacity':points.length>20?'.12':'.8'});const title=svgElement('title');title.textContent=`${s.name} · step ${p.x}: ${p.y.toFixed(4)}${percent?'%':''}`;dot.append(title);svg.append(dot);});
-      const item=el('span');item.append(el('i','color-'+i),document.createTextNode(s.name));legend.append(item);
+      const item=el('span');item.append(el('i','color-'+i),document.createTextNode(s.name));
+      const last=points.at(-1);
+      item.append(el('b','metric-last',`第 ${last.x} 步 · ${last.y.toFixed(percent?2:4)}${percent?'%':''}`));
+      legend.append(item);
     });box.append(svg,legend);
   }
+  function renderBars(box, card) {
+    const scale=card.unit==='fraction'?100:1;
+    const suffix=card.unit==='pp'?' 个百分点':card.unit?'%':'';
+    const values=card.bars.map(([,v])=>v*scale);
+    const min=Math.min(0,...values), max=Math.max(suffix==='%'?100:0,...values);
+    const span=max-min||1;
+    const list=el('div','metric-bars');
+    card.bars.forEach(([name],i)=>{
+      const value=values[i], row=el('div','metric-bar');
+      const track=el('div','metric-track'), fill=el('i',value<0?'negative':'');
+      fill.style.left=(Math.min(0,value)-min)/span*100+'%';
+      fill.style.width=Math.abs(value)/span*100+'%';
+      track.append(fill);
+      row.append(el('span','',name),el('b','',value.toFixed(2)+suffix),track);
+      row.title=`${name} · ${value.toFixed(4)}${suffix}`;
+      list.append(row);
+    });
+    box.append(list);
+  }
+
+  function renderMatrix(box, matrix) {
+    const wrap=el('div','matrix-wrap'), table=el('table','metric-matrix');
+    table.append(el('caption','','行表示真实类别，列表示预测类别'));
+    const header=table.createTHead().insertRow();
+    header.append(el('th','','真 / 预测'));
+    matrix.forEach((_,j)=>header.append(el('th','',j)));
+    const peak=Math.max(1,...matrix.flat()), body=table.createTBody();
+    matrix.forEach((row,i)=>{
+      const tr=body.insertRow();
+      tr.append(el('th','',i));
+      row.forEach((value,j)=>{
+        const cell=tr.insertCell(), alpha=Math.sqrt(value/peak);
+        cell.textContent=value;
+        cell.title=`真实 ${i} → 预测 ${j} · ${value}`;
+        cell.style.backgroundColor=`rgba(47,75,110,${.04+alpha*.96})`;
+        if(alpha>.62) cell.style.color='#fff';
+      });
+    });
+    wrap.append(table);
+    box.append(wrap);
+  }
+
+  function plotRun(d, key, value) {
+    const source=d.continuation;
+    const join=source?.step||0;
+    const points=(rows,offset)=>rows.filter(row=>finite(row.step)).map(row=>({x:row.step+offset,y:value(row)}));
+    const current={name:d.id,points:points(d[key],join)};
+    return source ? [{name:source.run_id,points:points(source[key],0)},current] : [current];
+  }
+
+  function validationSeries(d, metric, unit) {
+    const factor=unit==='fraction'?100:1;
+    const hasTestChart=d.charts?.some(card=>card.type==='test'&&card.field===metric);
+    const hasDiagnostic=d.charts?.some(card=>card.series?.some(line=>line.source==='train_diag'&&line.field===metric));
+    const inValidation=row=>!(hasTestChart&&row.split==='test'||hasDiagnostic&&row.split==='train_diag');
+    const splits = [...new Set(d.val.filter(inValidation).map(row => row.split))];
+    if (!d.continuation && splits.length > 1) {
+      const labels = {dev:'开发区',train_diag:'固定训练区', development:'开发区', validation:'验证区', test:'测试区'};
+      return splits.map(split => ({
+        name: labels[split] || split || '未注明划分',
+        points: d.val.filter(row => row.split===split && finite(row.step) && finite((row.metrics||row)[metric]))
+          .map(row => ({x:row.step,y:(row.metrics||row)[metric]*factor}))
+      }));
+    }
+    return plotRun(d,'val',row=>inValidation(row)&&finite((row.metrics||row)[metric])?(row.metrics||row)[metric]*factor:null);
+  }
+
+  function discoverCharts(d,context) {
+    const cards=[], metric=context.metric;
+    const hasLoss=[d.train,d.continuation?.train].some(rows=>rows?.some(r=>finite((r.metrics||r).loss)));
+    const hasMemory=d.telemetry?.some(r=>finite(r.allocated_gib));
+    if(hasLoss) cards.push({id:'loss',type:'loss',title:'训练损失',note:'每步记录的优化目标'});
+    const isIoU=['miou_fixed19_absent_zero','miou_present_union'].includes(metric);
+    cards.push({id:'validation',type:'validation',field:metric,title:metric||'验证指标',unit:isIoU?'fraction':''});
+    for(const [label,rows,skip] of [['训练',d.train,['loss']],['验证',d.val,[metric]],['测量',d.telemetry,['allocated_gib']]]){
+      const lines=new Map();
+      for(const row of rows||[]) for(const [k,v] of Object.entries(row.metrics||row)){
+        if(!finite(v)||!finite(row.step)||[...skip,'epoch','step','pid','started','finished','heartbeat'].includes(k)) continue;
+        const key=[label,row.split,k].filter(Boolean).join(' / ');
+        if(!lines.has(key)) lines.set(key,[]);
+        lines.get(key).push({x:row.step,y:v});
+      }
+      for(const [title,points] of lines) cards.push({id:'extra-'+cards.length,title,points});
+    }
+    if(Array.isArray(context.classes)) cards.push({id:'classes',type:'class_iou',title:'每类 IoU',wide:true});
+    if(hasMemory) cards.push({id:'memory',type:'line',title:'显存记录',wide:true,note:'GiB · PyTorch 当前分配量',
+      series:[{source:'telemetry',field:'allocated_gib',label:d.id}]});
+    return cards;
+  }
+
+  function renderCards(d, grid, context={}) {
+    const panels=[];
+    const cards=(d.charts||[]).flatMap(card=>card.type==='auto'?discoverCharts(d,context):[card]);
+    for(const card of cards){
+      const panel=el('article','sheet chart-panel');
+      panel.classList.toggle('chart-wide',card.wide);
+      panel.dataset.chart=card.id;
+      const head=el('div','chart-panel-head');
+      const note=card.note||[card.scope||'本次运行',finite(card.step)?`第 ${card.step} 步`:'',d.chart_dataset].filter(Boolean).join(' · ');
+      head.append(el('h3','',card.title.replaceAll('{metric}',context.title||'主指标')),el('span','',note));
+      const box=el('div','chart');
+      panel.append(head,box);
+      if(card.points){
+        chart(box,[{name:card.title,points:card.points}]);
+      } else if(card.type==='loss'&&Array.isArray(d.train)){
+        chart(box,plotRun(d,'train',row=>(row.metrics||row).loss),false,d.continuation?.step);
+        if(context.sampling) panel.append(el('small','muted',context.sampling));
+        if(context.evaluationOnly&&!d.train.length) panel.append(el('small','muted','本次为冻结评估，无训练损失记录'));
+      } else if(card.type==='validation'&&card.field){
+        chart(box,validationSeries(d,card.field,card.unit),['fraction','percent'].includes(card.unit),d.continuation?.step);
+      } else if(card.type==='class_iou'&&Array.isArray(context.classes)&&context.classes.some(finite)){
+        const classes=el('div','classes');
+        context.classes.forEach((n,i)=>{
+          const item=el('div','class-item');
+          item.append(el('span','',`类别 ${i}`),el('b','',pct(n)));
+          classes.append(item);
+        });
+        box.append(classes);
+      } else if(card.image){
+        const link=el('a'), img=el('img','metric-image');
+        link.href=`/api/artifacts/${encodeURIComponent(d.id)}/${encodeURIComponent(card.image)}`;
+        link.target='_blank';
+        link.rel='noopener';
+        img.alt=card.title;
+        img.onerror=()=>box.replaceChildren(el('div','empty','暂无数据'));
+        img.src=link.href;
+        link.append(img);
+        box.append(link);
+      } else if(card.matrix) renderMatrix(box,card.matrix);
+      else if(card.type==='test'){
+        const points=Array.isArray(d.val)?d.val
+          .filter(row=>row.split==='test'&&finite(row.step)&&finite((row.metrics||row)[card.field]))
+          .map(row=>({x:row.step,y:(row.metrics||row)[card.field]*(card.unit==='fraction'?100:1)})):[];
+        if(points.length>1) chart(box,[{name:'测试集',points}],['fraction','percent'].includes(card.unit));
+        if(card.bars?.length) renderBars(box,card);
+        if(!box.childElementCount) box.append(el('div','empty','暂无数据'));
+      } else if(card.bars?.length) renderBars(box,card);
+      else if(card.type==='line'){
+        const series=card.series.map(line=>({
+          name:line.label.replaceAll('{run}',d.id),
+          points:(Array.isArray(d[line.source])?d[line.source]:[]).filter(r=>(!line.split||line.split===r.split)&&finite((r.metrics||r)[line.field]))
+            .map(r=>({x:r.step,y:(r.metrics||r)[line.field]*(card.unit==='fraction'?100:1)}))
+        }));
+        chart(box,series,['fraction','percent'].includes(card.unit));
+      } else box.append(el('div','empty','暂无数据'));
+      panels.push(panel);
+    }
+    if(d.charts?.some(card=>card.type==='auto')){
+      const missing=['loss','memory'].filter(id=>!cards.some(c=>c.id===id));
+      if(missing.length) panels.push(el('small','muted','未采集：'+missing.map(id=>id==='loss'?'训练损失':'显存曲线').join('、')));
+    }
+    if(!panels.length) panels.push(el('div','empty',d.charts?'暂无已注册图表':'图表配置暂不可用'));
+    grid.replaceChildren(...panels);
+  }
+
+  function summaryValue(card, value) {
+    if(!finite(value)) return '';
+    if(card.raw) return String(value);
+    const scale=card.unit==='fraction'?100:1;
+    const suffix=['fraction','percent'].includes(card.unit)?'%':card.unit==='pp'?' 个百分点':card.unit?' '+card.unit:'';
+    return (value*scale).toFixed(card.precision)+suffix;
+  }
+
+  function renderSummaries(d) {
+    const c=d.config||{}, m=d.monitor||{}, s=d.status||{};
+    const evaluationOnly=c.mode==='evaluation';
+    const panels=(d.summaries||[]).map(card=>{
+      const scope=card.field==='miou_fixed19_absent_zero'?'固定 19 类':card.field==='miou_present_union'?'出现类别的交并比均值':'';
+      const title=card.title.replaceAll('{metric}',d.primary_metric||'验证指标')
+        .replaceAll('{phase}',evaluationOnly?'评估':d.train?.length?'训练':'采样');
+      let note=card.note.replaceAll('{scope}',finite(card.value)?scope:'');
+      let value=summaryValue(card,card.value);
+      if(card.source==='progress'){
+        if(evaluationOnly){
+          const total=m.regions_total??c.evaluated_regions;
+          if(finite(total)) value=`${m.regions_done??0} / ${total} 区`;
+        }else{
+          const step=m.step??s.steps??s.step??d.train?.at(-1)?.step??d.val?.at(-1)?.step;
+          if(['inspect','witness'].includes(c.mode)) value='不适用';
+          else if(finite(step)) value=c.steps?`${step} / ${c.steps}`:`${step} 步`;
+        }
+        note=note||(m.phase?(phases[m.phase]||labels[String(m.phase).toUpperCase()]||m.phase):'旧运行未记录阶段');
+      }else if(card.source==='memory'){
+        value=summaryValue(card,m.allocated_gib??s.peak_allocated_gib);
+        const peak=summaryValue(card,m.peak_allocated_gib);
+        if(value&&!note) note=finite(m.allocated_gib)?(peak?'最近采样 · 峰值 '+peak:'最近采样'):'历史峰值 · 不代表当前占用';
+      }else if(value){
+        note=[note,finite(card.epoch)?`第 ${card.epoch} 轮`:'',finite(card.step)?`${card.step} 步`:''].filter(Boolean).join(' · ');
+      }
+      const panel=el('article','sheet');
+      panel.dataset.summary=card.id;
+      panel.append(el('h3','',title),el('strong',value?'':'missing-value',value||'暂无数据'));
+      if(note) panel.append(el('small','',note));
+      return panel;
+    });
+    $('run-summaries').replaceChildren(...panels);
+  }
+
   function renderBaseline(d) {
     const s=d.status,m=d.monitor,c=d.config;
     const scope = s.scope || c.scope;
@@ -184,95 +390,14 @@ function mountRuntime(root, runId, studyId) {
         document.createTextNode(` · 第 ${source.step} 步${source.checkpoint ? ' · '+source.checkpoint : ''}`));
     }
     const sampling = d.warnings.filter(note => note.startsWith('train.jsonl: 完整历史'));
-    $('sampling-note').textContent = sampling.join('；');
-    $('warnings').textContent = d.warnings.filter(note => !sampling.includes(note)).join('；');
-    const evaluation=d.evaluations.find(row => row.split==='validation');
+    const hasLoss=d.charts?.some(card=>card.type==='loss'||card.type==='auto');
+    $('warnings').textContent = d.warnings.filter(note => !hasLoss||!sampling.includes(note)).join('；');
+    const evaluation=d.evaluations.find(row=>row.split==='validation');
     const val=evaluation?.metrics?.metrics || evaluation?.metrics || {};
-    const fixedKey='miou_fixed19_absent_zero', presentKey='miou_present_union';
-    const test=d.evaluations.find(row => row.split==='test');
-    const testValues=test?.metrics?.metrics || test?.metrics || {};
-    const primaryValues=Object.keys(val).length ? val : testValues;
-    const scores = Object.keys(primaryValues).filter(key=>!['step','epoch'].includes(key) && finite(primaryValues[key]));
-    const metric=finite(primaryValues[fixedKey]) ? fixedKey : finite(primaryValues[presentKey]) ? presentKey : scores[0];
-    const isIoU = [fixedKey,presentKey].includes(metric);
-    const factor = isIoU ? 100 : 1;
-    const format = n => finite(n) ? isIoU ? pct(n) : String(n) : '—';
-    $('miou').previousElementSibling.textContent=metric || '验证指标';
-    $('iou-chart').previousElementSibling.firstElementChild.textContent=metric || '验证指标';
-    $('iou-chart').previousElementSibling.lastElementChild.textContent=isIoU?'%':'';
-    $('accuracy').parentElement.hidden=!finite(val.pixel_accuracy);
-    $('miou').textContent=format(val[metric]);$('accuracy').textContent=pct(val.pixel_accuracy);
-    const evaluationTime = row => [row?.epoch ? `第 ${row.epoch} 轮` : '',
-      finite(row?.step) ? `${row.step} 步` : ''].filter(Boolean).join(' · ');
-    const metricLabel=isIoU && finite(val[metric])?(metric===fixedKey ? '固定 19 类' : '出现类别的交并比均值'):'';
-    $('miou-note').textContent=[metricLabel,evaluationTime(evaluation)].filter(Boolean).join(' · ');
-    $('test-card').hidden=!test;
-    $('test-miou').textContent=format(testValues[metric]);
-    $('test-note').textContent=evaluationTime(test);
-    const evaluationOnly=c.mode==='evaluation';
-    $('baseline-progress-label').textContent=evaluationOnly?'评估进度':d.train.length?'训练进度':'采样进度';
-    if(evaluationOnly){
-      const total=m.regions_total??c.evaluated_regions;
-      $('baseline-progress').textContent=finite(total)?`${m.regions_done??0} / ${total} 区`:'—';
-    }else{
-      const step=m.step??s.steps??s.step??d.train.at(-1)?.step??d.val.at(-1)?.step;
-      $('baseline-progress').textContent=['inspect','witness'].includes(c.mode)?'不适用':step===undefined?'—':c.steps?`${step} / ${c.steps}`:`${step} 步`;
-    }
-    $('phase').textContent=m.phase?(phases[m.phase]||m.phase):'旧运行未记录阶段';
-    const mem=m.allocated_gib??s.peak_allocated_gib;
-    $('memory').textContent=finite(mem)?mem.toFixed(2)+' GiB':'—';
-    $('memory-note').textContent=finite(m.allocated_gib)?`最近采样 · 峰值 ${finite(m.peak_allocated_gib)?m.peak_allocated_gib.toFixed(2)+' GiB':'未记录'}`:'历史峰值 · 不代表当前占用';
-    const plotRun = (key, value) => {
-      const source=d.continuation;
-      const join=source?.step||0;
-      const points=(rows, offset) => rows.filter(row => finite(row.step)).map(row => ({x:row.step+offset,y:value(row)}));
-      const current={name:d.id,points:points(d[key],join)};
-      return source ? [{name:source.run_id,points:points(source[key],0)},current] : [current];
-    };
-    if(evaluationOnly) $('loss-chart').replaceChildren(el('div','empty','本次为冻结评估，无训练损失记录'));
-    else chart('loss-chart', plotRun('train',row=>row.loss), false, d.continuation?.step);
-    const splits = [...new Set(d.val.map(row => row.split))];
-    let validationSeries = plotRun('val', row => (row.metrics || row)[metric]*factor);
-    if (!d.continuation && splits.length > 1) {
-      const labels = {train_diag:'固定训练区', development:'开发区', validation:'验证区', test:'测试区'};
-      validationSeries = splits.map(split => ({
-        name: labels[split] || split || '未注明划分',
-        points: d.val.filter(row => row.split===split && finite(row.step))
-          .map(row => ({x:row.step,y:(row.metrics || row)[metric]*factor}))
-      }));
-    }
-    chart('iou-chart', validationSeries, isIoU, d.continuation?.step);
-    chart('memory-chart', [{name:d.id, points:d.telemetry.map(row => ({x:row.step, y:row.allocated_gib}))}]);
-    $('class-bars').replaceChildren();
-    const classValues=val.class_iou;
-    if(Array.isArray(classValues)){const grid=el('div','classes');classValues.forEach((n,i)=>{const item=el('div','class-item');item.append(el('span','',`类别 ${i}`),el('b','',pct(n)));grid.append(item);});$('class-bars').append(grid);}
-    else $('class-bars').append(el('div','empty','暂无验证类别指标'));
-    $('class-bars').parentElement.hidden=!Array.isArray(classValues);
-    const extra=$('extra-metrics');
-    extra.replaceChildren();
-    for(const [label,rows,skip] of [['训练',d.train,['loss']],['验证',d.val,[metric]],['测量',d.telemetry,['allocated_gib']]]){
-      const lines=new Map();
-      for(const row of rows) for(const [k,v] of Object.entries(row.metrics || row)){
-        if(!finite(v)||!finite(row.step)||[...skip,'epoch','step','pid','started','finished','heartbeat'].includes(k))continue;
-        const key=[label,row.split,k].filter(Boolean).join(' / ');
-        if(!lines.has(key))lines.set(key,[]);
-        lines.get(key).push({x:row.step,y:v});
-      }
-      for(const [name,points] of lines){
-        const panel=el('article','sheet chart-panel'), box=el('div','chart');
-        box.id='metric-'+extra.children.length;
-        panel.append(el('h3','',name),box);extra.append(panel);
-        chart(box.id,[{name,points}]);
-      }
-    }
-    const hasLoss = [d.train, d.continuation?.train || []].some(rows => rows.some(row => finite(row.loss)));
-    const hasMemory = d.telemetry.some(row => finite(row.allocated_gib));
-    $('loss-chart').closest('article').hidden = !hasLoss;
-    $('memory-chart').closest('article').hidden = !hasMemory;
-    $('memory').closest('article').hidden = !finite(mem);
-    const missing = [!hasLoss && '训练损失', !hasMemory && '显存曲线'].filter(Boolean);
-    $('missing-metrics').textContent = '未采集：' + missing.join('、');
-    $('missing-metrics').hidden = !missing.length;
+    renderCards(d,root.querySelector('#metrics .chart-layout'),{
+      title:d.primary_metric||'验证指标',metric:d.primary_metric,classes:val.class_iou,
+      sampling:sampling.join('；'),evaluationOnly:c.mode==='evaluation'
+    });
     const signature=d.id+':'+d.artifacts.join(',');
     const gallery = $('gallery');
     if (gallery.dataset.signature !== signature) {
@@ -344,6 +469,7 @@ function mountRuntime(root, runId, studyId) {
   }
 
   function clearDetail(message) {
+    $('run-summaries').replaceChildren();
     $('baseline').hidden = true;
     $('campaign').hidden = true;
     $('subtitle').textContent = '';
@@ -357,7 +483,6 @@ function mountRuntime(root, runId, studyId) {
   async function loadDetail(record) {
     const request = ++detailRequest;
     try {
-      // Several registered runs can share a single experiment response.
       if (pendingDetail?.url !== record.data_url) {
         const url = record.data_url;
         const task = api(url).finally(()=>{
@@ -370,6 +495,7 @@ function mountRuntime(root, runId, studyId) {
       $('empty-run').hidden = true;
       $('baseline').hidden = record.kind !== 'baseline';
       $('campaign').hidden = record.kind === 'baseline';
+      renderSummaries(record.kind==='campaign'?{}:data);
       if (record.kind === 'campaign') {
         heading(record, campaignView.status(data));
         metadata('subtitle', [['mode', '汇总内容', '按组汇总训练进度与轮末评估']]);
@@ -380,13 +506,17 @@ function mountRuntime(root, runId, studyId) {
           $('campaign').innerHTML = markup;
         }
       } else if (record.kind === 'registered') {
-        const run = data.runs.find(item => item.id === record.id);
-        if (!run) throw new Error('该运行暂未提供可读取的记录');
+        const run = data;
         heading({...record, state:run.state});
         metadata('subtitle', [['host', '主机', run.host || '执行主机未记录']]);
-        $('warnings').textContent = '';
+        $('warnings').textContent = (run.warnings||[]).join('；');
         $('campaign').liveMarkup = '';
         $('campaign').innerHTML = campaignView.results([run], false);
+        if(run.charts?.length){
+          const grid=el('div','chart-layout registered-charts');
+          renderCards(run,grid);
+          $('campaign').append(el('h3','registered-heading','指标曲线'),grid);
+        }
       } else {
         heading({...record, state:data.state});
         renderBaseline(data);

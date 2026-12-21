@@ -127,6 +127,8 @@
 .chart .trace { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .chart .legend { margin-top: 5px; overflow-wrap: anywhere; }
 .chart .legend span { min-width: 0; }
+.chart .legend span:has(.metric-last) { flex-wrap: wrap; }
+.metric-last { font: 600 12px var(--mono); color: var(--accent); }
 .chart .legend i { flex: none; }
 .chart .legend .color-1 { background: var(--steel); }
 .chart .legend .color-2 { background: var(--sage); }
@@ -154,13 +156,43 @@
 }
 
 .runtime-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); }
-#metrics > .chart-layout { grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
-#sampling-note:empty, #extra-metrics:empty { display: none; }
-#missing-metrics { font-size: 12px; }
+#metrics > .chart-layout, .registered-charts {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(340px, 45%)), 1fr));
+}
+.registered-heading { margin: 18px 0 10px; }
+.chart-panel[data-chart] .chart-panel-head { flex-wrap: wrap; }
+.chart-panel[data-chart] .empty {
+  display: grid; min-height: 144px; place-items: center; margin-top: 10px;
+  border-radius: 8px; background: var(--surface); font-size: 13px;
+}
+.metric-image { display: block; max-width: 100%; max-height: 400px; margin: 10px auto; }
+.metric-bars, .matrix-wrap { max-height: 352px; overflow: auto; margin-top: 12px; }
+.metric-bar {
+  display: grid; grid-template-columns: 1fr auto; gap: 5px 10px;
+  margin: 0 5px 13px 0; font-size: 12px; overflow-wrap: anywhere;
+}
+.metric-bar b { color: var(--accent); font: 600 12px var(--mono); }
+.metric-track { grid-column: 1/-1; background: var(--node-fill); position: relative; }
+.metric-track, .metric-track i { height: 7px; border-radius: 4px; }
+.metric-track i { position: absolute; background: var(--steel); }
+.metric-track .negative { background: var(--failure); }
+.chart .metric-matrix { border-spacing: 2px; border-collapse: separate; width: 100%; min-width: 0; }
+.metric-matrix caption { text-align: left; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.chart .metric-matrix :is(th,td) {
+  padding: 5px 3px; font: 11px var(--mono); color: var(--accent);
+  border: none; border-radius: 3px; text-align: center; white-space: nowrap;
+}
+.chart .metric-matrix th { position: sticky; top: 0; background: var(--card); }
+.chart .metric-matrix tr > th:first-child { left: 0; }
+.chart .metric-matrix td:hover { outline: 2px solid var(--accent); }
+.chart-panel.chart-wide { grid-column: 1 / -1; }
 
 .badge[data-state="COMPLETED"], .badge[data-state="PASS"] { background: #e5f2ea; color: var(--success-ink); }
 
 .runtime-stats strong { color: var(--accent); }
+.runtime-stats:empty { display: none; }
+.runtime-stats .missing-value { font-size: 16px; line-height: 2; font-weight: 500; color: var(--muted); }
+.runtime-stats h3, .runtime-stats small { overflow-wrap: anywhere; }
 
 /* 运行标题区采用样例页确认的紧凑双行胶囊。 */
 .runtime-run-heading > div { min-width: 0; max-width: 100%; }

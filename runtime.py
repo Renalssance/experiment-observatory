@@ -59,8 +59,7 @@ class RuntimeRecords:
                            time=source.get('monitor', {}).get('started') or run.get('updated_at'),
                            time_label='开始' if source.get('monitor', {}).get('started') else '记录',
                            revision=source.get('revision'),
-                           data_url=('/api/runs/' + quote(run['id'], safe='') if native
-                                     else '/api/experiments/' + quote(key, safe='')),
+                           data_url='/api/runs/' + quote(run['id'], safe=''),
                            detail_url=f'/experiments/{quote(key, safe="")}',
                            archive_url=archive_url(key) if study.get('archive_available') else None)
         if self.live:

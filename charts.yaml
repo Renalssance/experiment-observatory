@@ -1,0 +1,85 @@
+# 摘要与下方图表独立配置。按显示顺序填写，每个数据集可完整定义自己的卡片。
+summaries:
+  defaults:
+    validation: {source: validation, field: '{primary}', title: '{metric}', note: '{scope}', show_step: true}
+    testing: {source: test, field: '{primary}', title: 测试指标, show_step: true, hide_without_record: true}
+    pixels: {source: validation, field: pixel_accuracy, title: 验证像素精度, unit: fraction, hide_if_missing: true, note: 按运行记录口径}
+    progress: &progress {source: progress, title: '{phase}进度'}
+    memory: {source: memory, title: 训练进程显存, unit: GiB, hide_if_missing: true}
+  datasets:
+    pastishd:
+      validation: {source: validation, field: '{iou}', title: 验证 mIoU, unit: fraction, note: '{scope}', show_step: true}
+      testing: {source: test, hide_without_record: true, field: '{iou}', title: 测试 mIoU, unit: fraction, show_step: true}
+      pixels: {source: validation, field: pixel_accuracy, title: 验证像素精度, unit: fraction}
+      progress: *progress
+      memory: &memory {source: memory, title: 训练进程显存, unit: GiB, precision: 2}
+    cifar10: &classification_summary
+      validation: {source: validation, field: accuracy, title: 验证准确率, unit: fraction, show_step: true}
+      testing: {source: test, hide_without_record: true, field: accuracy, title: 测试准确率, unit: fraction, show_step: true}
+      ce: {source: validation, field: [cross_entropy, ce, loss], title: 验证交叉熵, precision: 4}
+      progress: *progress
+      memory: *memory
+    tinyimagenet: *classification_summary
+    demo-classification:
+      score: {source: validation, field: '验证准确率 (%)', title: 验证准确率, unit: percent, show_step: true}
+      loss: {source: train, field: loss, title: 训练损失, precision: 3, note: 最后一次采样}
+      seed: &seed {source: run, field: seed, title: 随机种子, precision: 0, note: 运行配置}
+      progress: *progress
+    demo-retrieval:
+      score: {source: validation, field: 'Recall@10 (%)', title: Recall@10, unit: percent, show_step: true}
+      seed: *seed
+      progress: *progress
+    demo-latency:
+      score: {source: validation, field: 'P95 延迟 (ms)', title: P95 延迟, unit: ms, show_step: true}
+      seed: *seed
+      progress: *progress
+  experiments: {}
+
+# 键的顺序就是页面顺序。同名实验项完整替换对应卡片，新键追加。
+# 仅未匹配数据集的原生运行使用 defaults。数据集清单完整替换默认图表。
+defaults:
+  discover: {type: auto, title: 自动发现}
+
+datasets:
+  pastishd:
+    loss: &loss {type: loss, title: 训练损失, note: 每步记录的优化目标}
+    validation: {type: validation, title: 验证 mIoU, note: '%'}
+    classes: {type: class_iou, title: 每类 IoU, wide: true}
+    memory: {type: line, title: 显存记录, note: GiB, wide: true, series: [{source: telemetry, field: allocated_gib, label: '{run}'}]}
+  demo-classification:
+    loss: *loss
+    score: {type: validation, field: '验证准确率 (%)', title: 验证准确率, unit: percent}
+    comparison: &comparison {type: bars, title: 末次验证准确率, file: comparison.csv, labels: [method, step], field: value, unit: percent}
+    confusion: {type: matrix, title: 验证混淆矩阵, file: validation_matrix.json, image: validation_confusion.png}
+  demo-retrieval:
+    score: {type: validation, title: Recall@10, unit: percent}
+    comparison: {<<: *comparison, title: 末次 Recall@10}
+  demo-latency:
+    score: {type: validation, title: P95 延迟, note: 毫秒}
+    comparison: {<<: *comparison, title: 末次延迟（毫秒）, unit: ''}
+  cifar10: &classification
+    loss: *loss
+    validation: {type: validation, title: 验证准确率, field: accuracy, unit: fraction}
+    training:
+      type: line
+      title: 训练准确率
+      unit: fraction
+      series:
+        - {source: train, field: accuracy, label: 训练批次}
+        - {source: train_diag, field: accuracy, label: 固定训练区}
+    testing: {type: test, title: 测试准确率, field: accuracy, unit: fraction}
+    ablation:
+      type: bars
+      title: 消融对比
+      file: ablation.csv
+      labels: [method]
+      field: accuracy
+      unit: fraction
+    confusion:
+      type: matrix
+      title: 混淆矩阵
+      file: confusion_matrix.json
+      image: confusion_matrix.png
+  tinyimagenet: *classification
+
+experiments: {}

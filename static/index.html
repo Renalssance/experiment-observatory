@@ -37,16 +37,9 @@
       <div id="warnings" class="runtime-notice" role="status"></div>
 
       <p id="empty-run" class="muted" role="status">正在读取运行记录</p>
+      <section id="run-summaries" class="runtime-stats" aria-label="实验摘要"></section>
       <div id="campaign" hidden></div>
       <div id="baseline" class="runtime-panels" hidden>
-        <section class="runtime-stats" aria-label="实验摘要">
-          <article class="sheet"><h3>验证指标</h3><strong id="miou">—</strong><small id="miou-note"></small></article>
-          <article class="sheet" id="test-card" hidden><h3>测试指标</h3><strong id="test-miou">—</strong><small id="test-note"></small></article>
-          <article class="sheet"><h3>验证像素精度</h3><strong id="accuracy">—</strong><small>按运行记录口径</small></article>
-          <article class="sheet"><h3 id="baseline-progress-label">训练进度</h3><strong id="baseline-progress">—</strong><small id="phase">—</small></article>
-          <article class="sheet"><h3>训练进程显存</h3><strong id="memory">—</strong><small id="memory-note">—</small></article>
-        </section>
-
         <nav class="runtime-tabs" aria-label="查看内容">
           <button type="button" class="active" data-tab="metrics" aria-pressed="true" aria-controls="metrics">指标曲线</button>
           <button type="button" data-tab="images" aria-pressed="false" aria-controls="images">运行图件</button>
@@ -54,25 +47,7 @@
         </nav>
 
         <section id="metrics" class="tab-panel runtime-panels">
-          <div class="chart-layout">
-            <article class="sheet chart-panel">
-              <div class="chart-panel-head"><h3>训练损失</h3><span>每步记录的优化目标</span></div>
-              <div id="loss-chart" class="chart"></div><small id="sampling-note" class="muted"></small>
-            </article>
-            <article class="sheet chart-panel">
-              <div class="chart-panel-head"><h3>验证指标</h3><span>%</span></div>
-              <div id="iou-chart" class="chart"></div>
-            </article>
-          </div>
-          <p id="missing-metrics" class="muted" hidden></p><div id="extra-metrics" class="chart-layout"></div>
-          <article class="sheet chart-panel">
-            <div class="chart-panel-head"><h3>每类 IoU</h3><span>当前选中实验</span></div>
-            <div id="class-bars"></div>
-          </article>
-          <article class="sheet chart-panel">
-            <div class="chart-panel-head"><h3>显存记录</h3><span>GiB · PyTorch 当前分配量</span></div>
-            <div id="memory-chart" class="chart"></div>
-          </article>
+          <div class="chart-layout"></div>
         </section>
 
         <section id="images" class="tab-panel" hidden>

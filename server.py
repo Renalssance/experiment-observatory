@@ -14,6 +14,7 @@ from threading import Event, Thread
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from store import Store
+from charts import attach_charts
 from history import archive_content, is_asset, publication_updates, url as archive_url
 from live import LiveExperiment
 from runtime import RuntimeRecords
@@ -115,10 +116,16 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                     except ValueError:
                         snapshot = experiments.scan()
                         run, directory = experiments.run_entries(snapshot=snapshot)[run_id]
+                        study = next(folder for folder in snapshot.folders if folder in directory.parents)
                         if run['native_series']:
                             detail = experiments.native_run(run, directory)
                         else:
                             detail = next(item for item in experiments.detail(run['study_id'], snapshot=snapshot)['runs'] if item['id'] == run_id)
+                    else:
+                        directory = store.run_path(run_id)
+                        run = store.read(directory, 'run.json', [])
+                        study = None
+                    attach_charts(detail, directory, study, run)
                     return self.json(detail)
                 if route.startswith('/api/artifacts/'):
                     parts = route[len('/api/artifacts/'):].split('/')

@@ -53,7 +53,7 @@ def populate(root: Path):
             run.mkdir(parents=True)
             stopped = run_id == "latency-batch"
             state = "FAILED" if stopped else "COMPLETED"
-            dump(run / "run.json", dict(id=run_id, group=variant, seed=42, host="demo-cpu" if key == "retrieval" else "demo-gpu",
+            dump(run / "run.json", dict(id=run_id, dataset="demo-"+key, group=variant, seed=42, host="demo-cpu" if key == "retrieval" else "demo-gpu",
                                          config={"方案": variant, "数据来源": "模拟数据"}))
             rows = []
             for step in range(0, 55 if stopped else 101, 5):
@@ -64,9 +64,15 @@ def populate(root: Path):
             comparisons.append(dict(group=run_id, seed=42, budget=100, state=state, host="模拟主机", points=[[r["step"], r["metrics"][metric], None] for r in rows]))
             if key == "classification":
                 confusion_image(run/'validation_confusion.png', value/100)
+                # Two classes of 5,000 synthetic samples, matching the final percentage.
+                correct = round(value * 100)
+                a, b = correct // 2, correct - correct // 2
+                dump(run/'validation_matrix.json', {"matrix": [[a, 5000-a], [5000-b, b]]})
                 losses = [dict(step=i, loss=round(1.4*math.exp(-i/38)+0.13+0.04*math.sin(i), 3)) for i in range(101)]
                 (run / "train.jsonl").write_text("".join(json.dumps(row)+"\n" for row in losses), encoding="utf-8")
             dump(run / "status.json", dict(status=state, step=rows[-1]["step"], selected_step=rows[-1]["step"], validation=rows[-1]["metrics"]))
+            dump(run / "monitor.json", dict(status=state, phase="failed" if stopped else "finished",
+                                             step=rows[-1]["step"]))
             metadata = json.loads((run/"run.json").read_text(encoding="utf-8"))
             dump(run/"run.json", {**metadata, "validation": rows[-1]["metrics"], "evaluation_step": rows[-1]["step"]})
             report.append(f"| {variant} | {rows[-1]['step']} | {value} |")
@@ -77,6 +83,9 @@ def populate(root: Path):
         manifest["delta_unit"] = "ms" if key == "latency" else "百分点"
         manifest.update(comparison=comparisons, budgets=[100], metric_label=metric, metric=str(measured), groups=dict(variants), csv="metrics.csv")
         dump(study/"experiment.json", manifest)
+        study.joinpath("comparison.csv").write_text("method,step,value\n" + "".join(
+            f"{dict(variants)[c['group']]},{c['points'][-1][0]},{c['points'][-1][1]}\n"
+            for c in comparisons), encoding="utf-8")
         study.joinpath("metrics.csv").write_text("run,step,value\n" + "".join(
             f"{c['group']},{step},{value}\n" for c in comparisons for step,value,_ in c['points']), encoding="utf-8")
         if key == "latency":

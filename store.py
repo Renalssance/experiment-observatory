@@ -27,7 +27,8 @@ def monitor_state(monitor, status, metadata):
     return state
 
 
-REVISION_FILES = ('status.json', 'monitor.json', 'train.jsonl', 'val.jsonl', 'telemetry.jsonl')
+REVISION_FILES = ('status.json', 'monitor.json', 'train.jsonl', 'val.jsonl', 'telemetry.jsonl',
+                  'run.json', 'train_diag.jsonl', 'test.json', 'confusion_matrix.json', 'confusion_matrix.png')
 
 
 class Store:
@@ -44,7 +45,8 @@ class Store:
             raise ValueError('Unknown run')
         return path
 
-    def file(self, directory, name):
+    @staticmethod
+    def file(directory, name):
         path = (directory/name).resolve()
         if path.parent != directory:
             raise ValueError('File outside run')
