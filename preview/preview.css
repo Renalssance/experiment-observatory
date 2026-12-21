@@ -80,7 +80,7 @@ time, .numeric { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .active-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; padding: 11px 16px; margin-top: 12px; }
 .active-strip h2 { font-size: 16px; letter-spacing: .005em; display: inline-flex; align-items: center; gap: 9px; }
 .active-strip .status-icon { background: #818891; width: 6px; height: 6px; }
-.active-strip p { color: var(--muted); font-size: 13px; }
+.active-strip p { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .progress-content { padding: 16px 18px; }
 .live-progress .section-head { flex-wrap: wrap; }
 .live-total { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0 12px; }
@@ -365,6 +365,12 @@ dialog::backdrop { background: #24273670; }
 .archive-attachments { display: grid; gap: 12px; }
 .archive-attachments h2 { font-size: 16px; }
 .archive-attachments figure { margin: 0; }
+.archive-attachments > div, .archive-attachments details { min-width: 0; }
+.archive-attachments summary { color: var(--accent); cursor: pointer; width: fit-content; margin: 4px 0; }
+.archive-attachments details { margin-bottom: 10px; font-size: 13px; }
+.archive-attachments .archive-table { max-height: 360px; overflow: auto; font-variant-numeric: tabular-nums; }
+.archive-attachments .archive-table tr:first-child { background: var(--surface); }
+.archive-attachments td[title]:hover { box-shadow: inset 0 0 0 2px var(--steel); }
 .archive-attachments img { display: block; max-width: 100%; height: auto; margin-top: 8px; }
 
 @media (max-width: 1000px) {
@@ -500,7 +506,7 @@ h1, h2, .metric-number { color: var(--accent); }
 :is(a, button, input, select, textarea, summary):focus-visible,
 .filters label:focus-within, .control:focus-within { box-shadow: var(--focus-shadow); }
 .status[data-state="COMPLETED"]::before, .status[data-state="PASS"]::before { background: var(--sage); }
-.status[data-state="STALE"]::before, .status[data-state="TIME_LIMIT"]::before { background: var(--ochre); }
+.status:is([data-state="STALE"],[data-state="TIME_LIMIT"],[data-state="INTERRUPTED"],[data-state="PARTIAL"])::before { background: var(--ochre); }
 .status[data-state="FAILED"]::before { background: var(--terracotta); }
 
 .plot:has(.graph-line ~ .graph-line) .graph-line[data-group="no_ib"],

@@ -4,8 +4,8 @@ from urllib.parse import quote, urlencode
 
 from history import url as archive_url
 from recorder import atomic_json
-from store import strict_json, monitor_state, REVISION_FILES
-from experiments import read_object
+from store import strict_json, REVISION_FILES
+from experiments import run_metadata
 
 
 class RuntimeRecords:
@@ -17,24 +17,45 @@ class RuntimeRecords:
         self.lock = Lock()
 
     @staticmethod
-    def _summary(snapshot, directory, run):
+    def _summary(snapshot, directory, run, *, full=False):
+        files = snapshot.run_files[directory]
+        warnings = []
+
         def metadata(name):
-            path = directory/name
-            info = snapshot.files.get(path)
-            if not info or info.st_size > 2_000_000:
+            if name not in files:
                 return {}
-            return snapshot.read(path, read_object, {})
+            data, issue = snapshot.read(directory/name, run_metadata)
+            if issue:
+                warnings.append(issue)
+            return data
 
         monitor = metadata('monitor.json')
-        state = monitor_state(monitor, metadata('status.json'), metadata('run.json'))
         revision = []
         for name in REVISION_FILES:
-            info = snapshot.files.get(directory/name)
+            info = files.get(name)
             if info:
                 revision.append(f'{name}:{info.st_mtime_ns}:{info.st_size}')
-        return dict(state=run['state'] if state == 'UNCONFIRMED' else state,
-                    host=run.get('host') or metadata('observatory-import.json').get('host') or monitor.get('host'),
-                    monitor=monitor, revision=revision)
+        summary = dict(state=run['state'],
+                       host=run.get('host') or metadata('observatory-import.json').get('host') or monitor.get('host'),
+                       monitor=monitor, revision=revision)
+        if full:
+            status = metadata('status.json')
+            summary.update(id=run['id'], study_id=run['study_id'], status=status,
+                           config=monitor.get('config') or status.get('config') or run.get('config') or {},
+                           modified=max(info.st_mtime for info in files.values()),
+                           artifacts=sorted(name for name, info in files.items() if info.st_size <= 20_000_000
+                                            and name.lower().endswith(('.png', '.jpg', '.jpeg'))),
+                           warnings=warnings)
+        return summary
+
+    def runs(self):
+        """Full public summaries, including hidden runs, without reading time series."""
+        runs = {run['id']: run for run in self.store.runs()}
+        if self.experiments:
+            snapshot = self.experiments.scan()
+            for key, (run, directory) in self.experiments.run_entries(snapshot=snapshot).items():
+                runs[key] = self._summary(snapshot, directory, run, full=True)
+        return list(runs.values())
 
     def _records(self, index=None, snapshot=None):
         for run in self.store.runs():
@@ -92,7 +113,7 @@ class RuntimeRecords:
             deleted = []
             warnings.append('隐藏记录索引无法读取，暂时显示全部运行。')
         snapshot = snapshot or (self.experiments.scan() if self.experiments else None)
-        index = index or (self.experiments.index(snapshot) if self.experiments else None)
+        index = index or (self.experiments.index(snapshot, aggregate=False) if self.experiments else None)
         studies = index['studies'] if index else {}
         runs = {record['id']: record for record in self._records(index, snapshot)}
         for record in runs.values():

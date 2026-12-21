@@ -2,11 +2,11 @@
 
 把散落在运行目录里的日志、评估结果和报告放到同一个本地网页。沿着实验血缘找到一次改动，点进具体运行检查曲线，再回到报告核对结论。已有 JSON 或 JSONL 日志可以直接接入，无需重新训练。
 
-[启动演示](#quickstart) · [交给 AI](#ai) · [页面导览](#pages) · [接入实验](#data) · [配置图表和摘要](#yaml) · [开发与验证](#dev)
+[启动演示](#quickstart) · [交给 AI](#ai) · [合并 GitHub 更新](#upgrade) · [页面导览](#pages) · [接入实验](#data) · [数据协议](docs/PROTOCOL.md) · [配置图表和摘要](#yaml) · [排查问题](#troubleshooting) · [开发与验证](#dev)
 
 ![运行监控中展示验证准确率、训练损失、两组对比和混淆矩阵](docs/screenshots/run.png)
 
-上图来自内置的**模拟数据**。两组分类模型都运行到第 100 步，验证准确率分别为 90.00% 和 91.89%。顶部摘要和曲线只看当前运行，标有“整个实验”的条形图对比两个方案。右下角矩阵按真实类别分行、预测类别分列。
+上图来自内置的**模拟数据**。两组分类模型都运行到第 100 步，验证准确率分别为 90.00% 和 91.89%。顶部摘要和曲线展示当前运行。“末次验证准确率”条形图右上角注明“整个实验”，可对比两个方案。右下角矩阵按真实类别分行、预测类别分列。
 
 <a id="quickstart"></a>
 ## 启动演示
@@ -16,29 +16,33 @@
 ```sh
 git clone https://github.com/Renalssance/experiment-observatory.git
 cd experiment-observatory
-python -m venv .venv
 ```
 
 **Windows PowerShell**
 
+先用 `py -3.12 -V` 确认 Python 可用。如果 `python` 指向 Microsoft Store 占位符，创建环境可能静默退出并返回 9009。用 `Get-Command python, py` 检查路径。若没有 `py`，用已安装解释器的完整路径执行 `-m venv .venv`。
+
 ```powershell
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Get-NetTCPConnection -State Listen -LocalPort 8791 -ErrorAction SilentlyContinue
 .\.venv\Scripts\python.exe server.py --demo --port 8791
 ```
 
-**macOS / Linux** 如果系统只有 `python3`，创建虚拟环境时也请用 `python3`。
+**macOS / Linux**
 
 ```sh
+python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python server.py --demo --port 8791
 ```
 
 打开 [分类运行页](http://127.0.0.1:8791/runs/classifier-tuned)，应看到验证准确率 **91.89%** 和训练损失 **0.210**。再打开 [延迟评估](http://127.0.0.1:8791/runs/latency-batch)，它在第 50 步中止，用来演示如何区分失败运行的最后一次采样和完成结果。
 
-服务只监听 `127.0.0.1`。演示在临时目录生成三个实验、六次运行和一个组合汇总。按 Ctrl+C 正常退出后，演示目录会清理。若端口被占用，可更换 `--port` 并同步修改访问地址。
+服务只监听 `127.0.0.1`。若端口已有监听，先检查 [服务状态](http://127.0.0.1:8791/api/health)，复用自己的演示或改用其他 `--port`。指定 `--port 0` 可自动分配端口，按终端输出访问。演示在临时目录生成三个实验、六次运行和一个组合汇总。按 Ctrl+C 退出后会清理目录。Windows 演示使用一个后台 Python 进程管理本次临时目录，单独终止服务器后也会清理。整棵进程树被强制结束或断电时仍可能残留目录。
 
 <a id="ai"></a>
-## 把部署、适配和日常检查交给 AI
+## 把部署、适配、升级和日常检查交给 AI
 
 把下面任一段复制给能访问项目目录、终端和浏览器的编程助手。使用真实实验时，先把尖括号里的内容换成自己的路径或 ID。如果使用外部 AI 服务，先确认哪些日志可以提供给它。
 
@@ -47,10 +51,12 @@ python -m venv .venv
 ```text
 请在本机部署 https://github.com/Renalssance/experiment-observatory 。
 如果已经有仓库，先检查工作区，保留我的改动。阅读 README，在仓库内创建或复用
-虚拟环境，安装 requirements.txt。确认 8791 没有被占用后启动 --demo，只监听本机。
+虚拟环境，安装 requirements.txt。Windows 先用 Get-Command 和 py -3.12 -V 核实真实解释器。
+用 Get-NetTCPConnection（Windows）或 lsof / ss 检查端口 8791，空闲时启动 --demo，只监听本机。
 如端口已占用，先检查 /api/health，复用同一个演示或选空闲端口，不要结束其他服务。
 打开 /runs/classifier-tuned，核对 91.89%、0.210、两条曲线和混淆矩阵。
 再打开 /runs/latency-batch，确认它标记为失败，末次采样是第 50 步、33.28 ms。
+检查曲线中间步读数、/lineage、/experiments/classification、/recent、/roadmap 和 /history/classification。
 把实际访问链接、启动命令、停止方式和验收结果发给我。
 ```
 
@@ -58,12 +64,15 @@ python -m venv .venv
 
 ```text
 观测台目录是 <仓库路径>，实验日志位于 <结果目录>，数据集是 <数据集名>。
-请只读抽查一条已完成运行和一条未完成运行，列出每个指标的文件、字段、
+先读 docs/PROTOCOL.md。请只读抽查已完成、失败或中断、运行中各一条（如有），列出每个指标的文件、字段、
 数据划分、单位、步数和选择检查点的依据。不要读取密钥、移动权重或重启训练。
 先判断现有目录能否直接接入。格式不兼容时，在独立目录写可重复执行的转换脚本，
 保留原始日志和运行 ID。不要把缺失值补成 0，也不要把验证集结果当成测试结果。
+核对 experiment.json 的 parents、date、研究问题和汇总口径，手写结论需注明指标来源和完成状态。
+核对 selected_step、test_step、class_iou 及 resume_from.run_id / step_mode。只同步变化文件。
 按现有 charts.yaml 分别注册顶部摘要和下方图表，只修改这个数据集的配置。
-用 --root 和需要的 --studies 启动本机服务，用浏览器对照原始日志核对首末点、
+先运行 validate.py，再用相同的 --root 和可选的 --studies 启动本机服务。
+检查血缘、实验详情、最近更新、研究路线和档案，用浏览器对照原始日志核对首末点、
 测试卡的显示条件和缺数据占位。最后列出修改文件、访问链接和仍缺少的字段。
 ```
 
@@ -71,10 +80,78 @@ python -m venv .venv
 
 ```text
 打开 <观测台地址>，从 /lineage 找到 <实验ID> 的上游，比较 <运行A> 和 <运行B>。
-先核对数据划分、种子、预算、指标方向和检查点。列出共同步数下的指标和各自末次
+先检查是否失败、中断或心跳超时，再核对数据划分、种子、预算、指标方向和检查点。
+未完成运行的采样须单列。列出共同步数下的指标和各自末次
 采样，分别注明运行状态和单位。准确率差用百分点，延迟差用毫秒。
 从 /history/<实验ID> 核对报告与原始记录。给出简短结论、证据链接和不能比较的项。
 只读检查，不修改实验、隐藏运行或启动新任务。
+```
+
+### 4. 注册图表、接入记录器与排查异常
+
+以下三个任务可单独复制。
+
+```text
+请参照 docs/charts.example.yaml，只为 <数据集> 配置 charts.yaml。核对有测试和无测试的
+各一条运行，确认字段、split、单位、精度与缺失策略。刷新运行页，验证顶部摘要、
+多曲线同一步读数与无数据占位，切换到其他数据集确认没有残留卡片。
+```
+
+```text
+请按 docs/PROTOCOL.md 在 <训练脚本> 接入 Recorder，写入 <输出目录>。
+记录运行 ID、配置、训练与评估日志、检查点来源、心跳和最终状态。异常时保留原因并重新抛出。
+用短任务验证运行中、已完成或失败时的进度和数值。不要改写历史结果。
+```
+
+```text
+请只读排查 <地址> 的 <异常现象>。先查监听进程和 /api/health，再检查 /api/runtime、
+/api/runs/<运行ID> 的 warnings、/api/experiments/<实验ID> 和 validate.py 的输出。
+对照源日志核实步数、单位、心跳及 YAML 键。说明根因和最小修复，不修改训练数据。
+```
+
+<a id="upgrade"></a>
+### 5. 合并 GitHub 更新，保留我的项目适配
+
+如果你已改过图表、日志转换脚本或监控台源码，升级前先把下面整段交给 AI。填入旧版监控台路径和原来的启动命令，去掉命令中的密钥。用 ZIP 下载的旧版也适用。默认在新目录验收，原目录仍可启动旧版。
+
+```text
+请把 https://github.com/Renalssance/experiment-observatory 的最新 main 合并到我已适配的本地监控台，
+实际完成冲突处理、适配迁移和验收。旧版目录是 <监控台路径>，原启动命令是 <启动命令>。
+仓库外的适配器或配置位于 <路径，没有则填无>。如我指定了版本标签，请以该标签为准。
+
+1. 先记录旧版基线。确认 Git 仓库根目录、当前分支、提交和远端，检查已暂存、未暂存、
+   未跟踪及被忽略的本地配置。列出我的定制项，记录代表性运行的 ID、状态、评估步和指标原值。
+   不读取密钥，不改写原始日志、权重和实验档案，不停止现有服务或训练，不向远端推送。
+
+2. 隔离升级。核实官方仓库地址后用 git fetch 获取目标提交，记录提交号。若 origin 是我的
+   Fork，保留原远端，用官方地址单独获取更新。用 git worktree add -b 从本地 HEAD
+   建立独立升级分支和新目录。新工作树不会自动带入未提交文件，请逐项迁入本地改动，
+   核对后仅将适配代码和可提交配置做成本地提交，排除实验数据、密钥、虚拟环境和缓存。
+   私有配置和外置脚本单独备份，在副本上适配。不要直接在旧目录 pull、覆盖、清理或硬重置。
+   若旧版来自 ZIP 或缺少共同祖先，在独立目录取得新版。能定位原版时先比较原版与本地版，
+   再逐项移植定制。无法确定来源的差异要标出，不要强行合并无关历史。
+
+3. 有共同历史时，在升级分支用 git merge --no-ff --no-commit 合并已核实的目标提交。
+   逐处比较共同祖先、本地改动和上游改动，保留新版修复，把我的业务逻辑迁到新版接口。
+   不要整批选择 ours 或 theirs。
+   charts.yaml 按数据集、实验和卡片键合并，保留自定义字段、顺序、单位、精度和隐藏条件，
+   兼容新增默认项，检查重复键。即使 Git 没报冲突，也要对照新版 README 和数据协议，
+   核对转换脚本、启动参数、运行 ID、验证与测试划分、检查点、续训步数和心跳。
+   能从代码和样例判断的冲突直接解决。若两种解释会改变科研指标含义，先完成其他部分，
+   列出冲突文件、两种口径和各自影响，向我确认后再处理该项。
+
+4. 逐个暂存已解决的文件，确认 git ls-files -u 无输出，检查冲突标记并运行 git diff --cached --check。
+   用独立虚拟环境安装新版依赖。
+   运行 python -m unittest discover -v、node --test preview/test_preview.cjs 和 python validate.py。
+   将原 --root 和可选的 --studies 转为绝对路径，传给校验器和新服务。重新转换时只写入新输出目录，
+   并用新输出目录进行校验和对比。
+   用 127.0.0.1 的空闲端口启动新版，先测演示，再用同一批项目样例对比新旧版。
+   核对运行数量、指标原值与显示单位、曲线首末点、续训衔接、图表、血缘、详情和档案。
+   选一条已完成运行和一条中断或运行中的记录（如有），解释差异，修复回归后重测。
+
+5. 验收通过后，在升级分支保存合并结果，给出版本号、冲突处理清单、迁移文件、
+   新旧结果对照、新版目录和可直接执行的启动、切换与回退命令。若有未解决冲突或验收失败，
+   保留旧版运行方式，明确列出阻塞项，不要覆盖旧目录或宣称升级成功。
 ```
 
 <a id="pages"></a>
@@ -97,6 +174,8 @@ python -m venv .venv
 
 在血缘页选择终点可查看推荐主线，也可指定起点、切换直接上游。相邻实验以浅色保留，悬停可预览。进入分支后按 Esc 或后退返回。大图可拖动缩略图蓝框定位，或输入 12% 到 250% 的缩放比例。回车确认，Esc 取消。
 
+切换“按时间”时，近 7 天无实验会自动扩大至近 30 天，再无结果则定位到最近一次实验。手动选择的日期范围会保留。在运行页悬停或触摸曲线可读取最近采样步，键盘聚焦后用左右键逐点查看，Home / End 跳到首末点，Esc 收起。抽样图只能读到保留的点。
+
 ### 浏览研究进展和证据
 
 | 研究路线 | 最近更新 |
@@ -116,6 +195,7 @@ python -m venv .venv
 以下命令假定当前目录是仓库根目录，并已激活虚拟环境。也可以像上面的演示一样使用虚拟环境中 Python 的完整路径。
 
 ```sh
+python validate.py --root results --studies studies
 python server.py --root results --studies studies --port 8790
 ```
 
@@ -143,12 +223,12 @@ studies/
 
 ### 一条可复现的接入示例
 
-下面三个文件就能登记实验、运行和指标。每个运行 ID 应在整个观测台中唯一。更多分组、报告、图件与组合汇总样例见 [demo.py](demo.py)。
+下面三个文件就能登记实验、运行和指标。每个运行 ID 应在整个观测台中唯一。未手写汇总时，实验详情和最近更新会从运行记录提取状态、指标、来源运行和评估步。完整字段、续训、状态枚举和汇总规则见[数据协议](docs/PROTOCOL.md)。更多组合样例见 [demo.py](demo.py)。
 
 **`studies/rank-v1/experiment.json`**
 
 ```json
-{"id":"rank-v1","name":"检索基线","dataset":"my-search","parents":[],"purpose":"检查召回率和延迟"}
+{"id":"rank-v1","name":"检索基线","dataset":"my-search","parents":[],"purpose":"检查召回率和延迟","primary_metric":"recall_10","date":"2026-12-01"}
 ```
 
 **`studies/rank-v1/runs/attempt-01/run.json`**
@@ -170,9 +250,12 @@ studies/
 - **训练与评估**。每条 JSONL 记录单独占一行，`step` 和指标用数字。既支持 `{"step":10,"loss":0.21}`，也支持上面的 `metrics` 嵌套格式。`status.json` 可保存 `status`、`validation`、`selected_step`、`test` 和 `test_step`。指定最终评估后，摘要可能对应较早的选中步数。测试记录用 `split: test` 或独立的 `test.json`。
 - **读取范围**。训练历史超过 10,000 条有效记录时按固定步幅抽样，保留首末点并注明步幅。评估和遥测各读取最近最多 8 MB、5,000 行。目录索引按文件变化复用缓存，运行详情按需加载。
 - **写入范围**。页面可编辑实验元数据。运行列表的删除操作只将运行隐藏，可以撤销，原始训练日志保留。若要试用编辑或隐藏功能，请先使用演示目录。
+- **Windows 增量同步**。适配器可用 `from recorder import atomic_json` 导入写入函数，再调用 `atomic_json(输出路径, 字典)`。它跳过内容未变化的 JSON，使用同目录临时文件和 `os.replace` 替换，遇到 `PermissionError` 会按 20、40、80、160 毫秒间隔重试。仍失败时保留原文件并抛出异常。
 
 <a id="yaml"></a>
 ## 通过 YAML 自定义运行页
+
+[分类、分割和检索模板](docs/charts.example.yaml)可直接复制。先在独立文件里调整数据集名和字段，用 `python validate.py --root results --studies studies --charts docs/charts.example.yaml` 校验，再合并到服务实际使用的 `charts.yaml`。
 
 编辑仓库根目录的 [charts.yaml](charts.yaml)，保存后在运行页点击“刷新”。无需重新训练或重启服务。以下片段展示两个配置区的层次，合并到现有的同名映射里即可，避免重复定义顶层键。
 
@@ -222,6 +305,19 @@ datasets:
 
 `wide: true` 可让图表占据整行。`file` 只写对应目录中的文件名。跨运行对比请同时标明实验范围和比较条件，特别是不同种子、预算或中断步数。
 
+<a id="troubleshooting"></a>
+## 常见问题
+
+| 现象 | 检查方法 |
+| --- | --- |
+| Windows 没有生成虚拟环境 | 查看 `$LASTEXITCODE` 和 `Get-Command python`，用 `py -3.12` 或真实解释器路径重试。 |
+| 启动失败或访问到旧服务 | 检查监听端口和 `/api/health` 中的 `demo`、`runtime_index`，必要时改用 `--port 0`。 |
+| 实验没出现或不在最近更新中 | 检查实验 ID、目录、`research-route.json` 分组及日期。已有分组时每个问题只显示最近一项。 |
+| 运行显示待确认或心跳超时 | 查看 `monitor.json` 的 Unix 秒时间和时钟偏差。请勿给已停止的历史任务伪造心跳。 |
+| 数字为空或类别图缺失 | 检查运行 API 的 `warnings`，对齐 YAML 字段、划分、单位和选中步，确认同一步验证记录有 `class_iou` 数组。 |
+| 续训曲线错位 | 核对全局唯一 ID、检查点步数和 `step_mode`，稀疏日志请显式填写计数方式。 |
+| 适配器出现 WinError 5 | 跳过未变化文件，用短暂重试处理并发读取。持续失败时检查权限与文件占用。 |
+
 <a id="dev"></a>
 ## 记录器、远端快照与开发
 
@@ -270,7 +366,7 @@ python server.py --root results --studies studies --live-study latency --live-ss
 | `preview/`、`static/` | 页面外壳、研究视图与运行监控 |
 
 ```sh
-python -m unittest -v test_monitor
+python -m unittest discover -v
 node --test preview/test_preview.cjs
 ```
 

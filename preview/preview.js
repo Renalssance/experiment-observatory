@@ -24,7 +24,8 @@ let stopRuntime;
 let archiveRequest;
 const states = {COMPLETED: '已完成', RUNNING: '运行中', TRAIN: '训练中', WAITING_GPU: '等待 GPU',
   EVALUATE: '评估中', TEST: '测试中', FAILED: '失败', STALE: '心跳超时', UNCONFIRMED: '状态待确认',
-  PASS: '检查通过', STOPPED: '已停止', TIME_LIMIT: '达到时间上限'};
+  PASS: '检查通过', STOPPED: '已停止', TIME_LIMIT: '达到时间上限', PARTIAL: '状态不一',
+  INTERRUPTED: '已中断', CANCELLED: '已取消', CANCELED: '已取消', PENDING: '等待中', QUEUED: '排队中'};
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const studyLink = (key, section) => `/experiments/${encodeURIComponent(key)}${section ? '/' + section : ''}`;
@@ -174,6 +175,20 @@ function saveLineage(state, push = false) {
   const {branch,camera,...preferences} = state;
   try { localStorage.setItem(lineageStorage,JSON.stringify(preferences)); } catch {}
 }
+function defaultTimeWindow(now = Date.now()/1000) {
+  const dates = Object.values(studies).map(s=>s.date).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d) && Number.isFinite(Date.parse(d))).sort();
+  const to = dateISO(now);
+  for (const days of [7,30]) {
+    const from = dateISO(now-(days-1)*86400);
+    if (dates.some(d=>d>=from && d<=to)) {
+      return {days,from,to,rangeNote:days===7?'':'近 7 天没有实验，已显示近 30 天。'};
+    }
+  }
+  if (!dates.length) return {mode:'all',days:0,from:'',to:'',rangeNote:'实验未登记日期，已显示全部血缘。'};
+  const latest = dates.at(-1);
+  return {days:0,to:latest,from:dateISO(Date.parse(latest)/1000-6*86400),
+          rangeNote:'近 30 天没有实验，已显示最近实验日期及此前 6 天。'};
+}
 function readLineage() {
   let state = history.state?.lineage;
   if (!state) {
@@ -206,7 +221,8 @@ function lineageTools(s,g) {
       <button data-lg="locate">定位目标</button>` : '');
   }
   return `<div class="lg-bar"><div class="lg-tabs">${[['all','全部血缘'],['time','按时间'],['path','按主线']].map(([k,t])=>tab(k,t,s.mode===k)).join('')}</div>
-    ${fields}${s.mode==='all'?'':'<button data-lg="all" class="lg-clear">重置</button>'}</div>`;
+    ${fields}${s.mode==='all'?'':'<button data-lg="all" class="lg-clear">重置</button>'}
+    ${s.rangeNote?`<span role="status">${escape(s.rangeNote)}</span>`:''}</div>`;
 }
 
 function overview() {
@@ -282,7 +298,7 @@ function overview() {
 function changeLineage(changes) {
   const old = new Map([...view.querySelectorAll('.overview-node')].map(n=>[n.dataset.studyHover,n.getBoundingClientRect()]));
   if (changes.branch) saveLineage(lineageState);
-  const next = {...lineageState,branch:null,camera:null,...changes};
+  const next = {...lineageState,branch:null,camera:null,rangeNote:'',...changes};
   if (lineageState.branch && !changes.branch) {
     // Switching to a new filter from a branch leaves its return entry intact.
     saveLineage(next,true);
@@ -401,7 +417,8 @@ view.addEventListener('click',e=>{
   }
   if (action==='back') return history.back();
   if (action==='all') return changeLineage({mode:'all',start:'',end:'',via:{},days:0,from:'',to:''});
-  if (action==='time' || action?.startsWith('days-')) return changeLineage({mode:'time',days:action==='time'?7:Number(action.slice(5))});
+  if (action==='time') return changeLineage({mode:'time',...defaultTimeWindow()});
+  if (action?.startsWith('days-')) return changeLineage({mode:'time',days:Number(action.slice(5))});
   if (action==='swap') return changeLineage({start:s.end,end:s.start,via:{}});
   if (action==='path') {
     changeLineage({mode:'path'});
@@ -756,7 +773,7 @@ const updatedClock = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai'
 function recordRow(key, question) {
   const study = currentStudy(key);
   const update = question && new Date(updateTime(key) * 1000);
-  const date = update ? `${dateISO(updateTime(key))} ${updatedClock.format(update)}` : study.date;
+  const date = update && !study.date_only ? `${dateISO(updateTime(key))} ${updatedClock.format(update)}` : study.date;
   return `<tr class="data-row"><td class="name"><a class="experiment-name" href="${studyLink(key)}">${escape(study.name)}</a>${question ? `<small class="research-context">研究问题 · ${researchLink(question)}</small>` : ''}</td><td data-label="${update ? '更新时间' : '日期'}"><time datetime="${escape(update ? update.toISOString() : study.date)}">${escape(date)}</time></td><td data-label="状态">${key === liveStudy ? '<span data-live-state></span>' : statusBadge(study.status)}</td><td data-label="主机">${place(study.place)}</td><td data-label="样本" class="samples-cell">${samples(study.samples) || escape(study.scope?.join("、"))}</td><td data-label="类型" class="kind">${escape(study.kind || '—')}</td><td data-label="改动" class="change">${escape(study.change)}</td></tr>`;
 }
 
@@ -782,13 +799,45 @@ function catalog(rows, {groupByQuestion = true} = {}) {
   return `<div class="table-wrap catalog-wrap"><table class="catalog-table"><thead><tr>${['实验', groupByQuestion ? '日期' : '更新时间', '状态', '运行位置', '样本范围', '类型', '关键改动'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead>${body}</table></div>`;
 }
 
+let activeRuns;
+function activeContent(records) {
+  const runs = (records || []).filter(r=>r.state==='RUNNING' && r.kind!=='campaign');
+  const covered = new Set(runs.map(r=>r.study_id));
+  const links = runs.map(r=>`<p><a href="${runLink(r.id)}">${escape(r.id)}</a> · ${place(r.host || r.study_name)} ${statusBadge(r.state)}</p>`);
+  for (const study of Object.values(studies)) {
+    if (covered.has(study.id)) continue;
+    const live = study.id === liveStudy;
+    if (live ? !liveSnapshot?.running : study.inferred_status || !['RUNNING','TRAIN','EVALUATE','TEST','WAITING_GPU'].includes(study.status)) continue;
+    links.push(`<p><a href="${studyLink(study.id)}">${escape(study.name)}</a> · ${place(study.place)}
+      ${live ? '<span id="latest-study"></span>' : statusBadge(study.status)}</p>`);
+  }
+  if (records === null) links.push('<p>运行列表暂时无法读取</p>');
+  return '<h2>正在运行</h2>' + (links.join('') || (records ? '<p>当前无运行任务</p>' : '<p>正在同步运行列表…</p>'));
+}
+
+async function refreshActiveRuns() {
+  if (document.hidden || area!=='research' || !view.querySelector('.active-strip') || refreshActiveRuns.pending) return;
+  refreshActiveRuns.pending = true;
+  try {
+    const data = await fetchJSON('/api/runtime',{signal:AbortSignal.timeout(15000)});
+    activeRuns = data.records.filter(r=>r.state==='RUNNING');
+  } catch {
+    activeRuns = null;
+  } finally {
+    refreshActiveRuns.pending = false;
+  }
+  const strip = view.querySelector('.active-strip');
+  if (strip) {
+    const content = activeContent(activeRuns);
+    if (content !== strip.lastContent) {
+      strip.innerHTML = strip.lastContent = content;
+      renderLive();
+    }
+  }
+}
+
 function lineagePage() {
-  const active = Object.values(studies).filter(study => study.id === liveStudy ? liveSnapshot?.running :
-    ['RUNNING', 'TRAIN', 'EVALUATE', 'TEST', 'WAITING_GPU'].includes(study.status));
-  return `${overview()}<section class="sheet active-strip"><h2>正在运行</h2>${active.length ?
-    active.map(study => `<p><a href="${studyLink(study.id)}">${escape(study.name)}</a> · ${place(study.place)}
-      ${study.id === liveStudy ? '<span id="latest-study"></span>' : statusBadge(study.status)}</p>`).join('') :
-      '<p>当前无运行任务</p>'}</section>`;
+  return `${overview()}<section class="sheet active-strip">${activeContent(activeRuns)}</section>`;
 }
 
 function completionTime(key) {
@@ -805,7 +854,8 @@ function updateTime(key) {
 
 function recentPage() {
   const byUpdate = (a, b) => updateTime(b) - updateTime(a);
-  const recent = questions.map(question => ({...question, studies: question.studies.filter(updateTime).sort(byUpdate).slice(0, 1)}))
+  const groups = questions.length ? questions : Object.keys(studies).map(key=>({title:'未归类',studies:[key]}));
+  const recent = groups.map(question => ({...question, studies: question.studies.filter(updateTime).sort(byUpdate).slice(0, 1)}))
     .filter(question => question.studies.length)
     .sort((a, b) => byUpdate(a.studies[0], b.studies[0])).slice(0, 5);
   return `<header class="section-head workspace-heading"><h1 class="page-title">最近更新</h1></header><section class="sheet experiment-section" id="recent"><p class="catalog-note">每个研究问题展示最近更新的一项实验，最多显示五项。</p>${catalog(recent, {groupByQuestion: false})}</section>`;
@@ -858,14 +908,35 @@ function crumbs(question) {
   return `<nav class="crumbs" aria-label="页面路径"><a href="/roadmap">研究路线</a>${question ? `<span aria-hidden="true">/</span><a href="${questionLink(question.id)}">${escape(question.title)}</a>` : ''}</nav>`;
 }
 
+function summaryValue(card, value) {
+  if(!Number.isFinite(value)) return '';
+  if(card.raw) return String(value);
+  if(card.unit==='B' && Math.abs(value)>=1e6) {
+    const power=Math.min(5,Math.floor(Math.log10(Math.abs(value))/3));
+    return (value/1000**power).toFixed(2)+' '+['B','kB','MB','GB','TB','PB'][power];
+  }
+  const scale=card.unit==='fraction'?100:1;
+  const suffix=['fraction','percent'].includes(card.unit)?'%':card.unit==='pp'?' 个百分点':card.unit?' '+card.unit:'';
+  return (value*scale).toFixed(card.precision)+suffix;
+}
+
+function displayMetric(value, label, format) {
+  if (format && Number.isFinite(value)) return escape(summaryValue(format,value));
+  if (typeof value === 'number' || (typeof value === 'string' && value.trim() && Number.isFinite(Number(value)))) {
+    if (/[%％]/.test(label)) return Number(value).toFixed(2)+'%';
+    if (/\(ms\)/i.test(label) && Math.abs(value)>=.01) return Number(value).toFixed(2);
+  }
+  return escape(value);
+}
+
 function metricSummary(study) {
-  if (study.metric_source && study.metric_label && Array.isArray(study.comparison)) {
+  if ((study.metric_source || study.metric == null) && study.metric_label && Array.isArray(study.comparison)) {
     const entries = study.comparison.flatMap(run => {
       const point = run.points?.findLast(p => Number.isFinite(p[1]));
       if (!point) return [];
       const completed = ['COMPLETED', 'PASS'].includes(run.state);
       const origin = [study.groups?.[run.group] || run.group, run.seed != null && `种子 ${run.seed}`, run.budget != null && `预算 ${run.budget}`].filter(Boolean).map(escape).join(' · ');
-      return [{completed, html: `<div class="sample-line"><strong>${escape(point[1])}</strong><span>${origin}</span><small>${statusBadge(run.state || 'UNCONFIRMED')} · 第 ${escape(point[0])} 步</small></div>`}];
+      return [{completed, html: `<div class="sample-line"><strong>${displayMetric(point[1],study.metric_label)}</strong><span>${origin}</span><small>${statusBadge(run.state || 'UNCONFIRMED')} · 第 ${escape(point[0])} 步</small></div>`}];
     });
     if (entries.length) {
       const samples = (completed, title) => {
@@ -879,7 +950,7 @@ function metricSummary(study) {
   const source = study.metric_source;
   const context = source ? [escape(source.group), source.state && statusBadge(source.state),
     Number.isFinite(source.step) ? `第 ${source.step} 步` : ''].filter(Boolean).join(' · ') : '';
-  return `<small>${escape(study.metric_label || '登记指标')}</small><strong class="metric-number">${escape(study.metric)}</strong>${context ? `<small>${context}</small>` : ''}`;
+  return `<small>${escape(study.metric_label || '登记指标')}</small><strong class="metric-number">${displayMetric(study.metric,study.metric_label,study.metric_format)}</strong>${context ? `<small>${context}</small>` : ''}`;
 }
 
 function questionPage(question) {
@@ -977,7 +1048,8 @@ function runRows(data, budget, study) {
       const controlEnd = control?.points.at(-1);
       const closing = isControl || !end || !controlEnd ? '—' : deltaCell(end[1] - controlEnd[1], `${int.format(end[0])} / ${int.format(controlEnd[0])} 步`);
       const aligned = isControl || !common ? '—' : deltaCell(common[1] - reference.get(common[0]), `${int.format(common[0])} 步`);
-      return `<tr${isControl ? ' class="control-group"' : ''}><td class="numeric">${seed}</td><td class="group">${groups[run.group].label}</td><td>${statusBadge(run.state || 'COMPLETED')}</td><td>${place(run.host || '服务器')}</td><td class="numeric">${end ? (study.metric_label ? end[1].toFixed(2) : score(end[1])) : '—'}</td><td class="delta">${closing}</td><td class="delta">${aligned}</td><td class="numeric">${end ? int.format(end[0]) : '—'}</td><td>—</td></tr>`;
+      const measured = end ? (study.metric_label ? displayMetric(end[1],study.metric_label) : score(end[1])) : '—';
+      return `<tr${isControl ? ' class="control-group"' : ''}><td class="numeric">${seed}</td><td class="group">${groups[run.group].label}</td><td>${statusBadge(run.state || 'COMPLETED')}</td><td>${place(run.host || '服务器')}</td><td class="numeric">${measured}</td><td class="delta">${closing}</td><td class="delta">${aligned}</td><td class="numeric">${end ? int.format(end[0]) : '—'}</td><td>—</td></tr>`;
     }).join('');
   }).join('');
 }
@@ -1230,6 +1302,7 @@ function route(scroll = true, requestDetail = true) {
     view.innerHTML = roadmapPage();
   } else {
     view.innerHTML = lineagePage();
+    void refreshActiveRuns();
   }
   markNavigation(page, view.querySelector('h1')?.textContent || '实验观测台');
   overviewObserver?.disconnect();
@@ -1470,4 +1543,5 @@ window.addEventListener('hashchange', () => {
 if (!rewriteLegacyFragment() && location.pathname === '/') history.replaceState(null, '', '/lineage');
 navigateRoute();
 setInterval(refreshLive, 4000);
+setInterval(refreshActiveRuns, 4000);
 setInterval(refreshCatalog, 12000);

@@ -11,18 +11,25 @@ import warnings
 
 def atomic_json(path, value):
     path = Path(path)
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2).encode('utf-8')
+    try:
+        if not path.is_symlink() and path.stat().st_size == len(payload) and path.read_bytes() == payload:
+            return
+    except (FileNotFoundError, PermissionError):
+        # A reader may hold the destination briefly on Windows. Retry the replace below.
+        pass
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f'{path.name}.{uuid.uuid4().hex}.tmp')
     try:
-        temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2), encoding='utf-8')
-        for retry in range(4):
+        temp.write_bytes(payload)
+        for retry in range(5):
             try:
                 os.replace(temp, path)
                 break
             except PermissionError:
-                if retry == 3:
+                if retry == 4:
                     raise
-                time.sleep(.015 * (retry + 1))
+                time.sleep(.02 * 2**retry)
     finally:
         temp.unlink(missing_ok=True)
 

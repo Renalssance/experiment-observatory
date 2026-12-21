@@ -1,5 +1,11 @@
 """Run the local experiment observatory on loopback port 8790."""
 import argparse
+import errno
+import os
+import signal
+import socket
+import subprocess
+import sys
 from contextlib import ExitStack
 from tempfile import TemporaryDirectory
 from html import escape
@@ -23,6 +29,32 @@ from experiments import Experiments, RevisionConflict
 
 MONITOR_DIR = Path(__file__).parent
 LOG = logging.getLogger(__name__)
+
+
+class ObservatoryServer(ThreadingHTTPServer):
+    allow_reuse_address = os.name != 'nt'
+
+    def server_bind(self):
+        if os.name == 'nt':
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
+def demo_directory(resources):
+    if os.name != 'nt':
+        return Path(resources.enter_context(TemporaryDirectory(prefix='experiment-demo-')))
+    # Windows TerminateProcess skips Python cleanup. Let a separate owner clean
+    # its own temporary directory when the server's end of the pipe closes.
+    owner = resources.enter_context(subprocess.Popen(
+        [sys.executable, '-X', 'utf8', str(MONITOR_DIR/'demo.py'), '--own-directory'],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding='utf-8',
+        creationflags=subprocess.CREATE_NO_WINDOW))
+    name = owner.stdout.readline().strip()
+    if not name:
+        raise OSError('无法创建演示目录')
+    return Path(name)
+
+
 STATIC_FILES = {
     '/preview.css': 'preview/preview.css',
     '/campaign.js': 'preview/campaign.js',
@@ -63,7 +95,7 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                         if not path or not is_asset(path):
                             raise ValueError('Unknown attachment')
                         return self.file(path)
-                    index = experiments.index(snapshot)
+                    index = experiments.index(snapshot, aggregate=False)
                     main = archive_content(studies, study, doc, live_study=live.directory.name if live else None,
                                            runtime_links=runtime.archive_links(snapshot, index), snapshot=snapshot)
                     return self.json({'html': main,
@@ -105,20 +137,28 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                 if live and route == f'/api/live/{live.directory.name}':
                     return self.json(live.snapshot)
                 if route == '/api/runs':
-                    runs = {run['id']: run for run in store.runs()}
-                    for key, (record, directory) in experiments.run_entries().items():
-                        runs[key] = experiments.native_run(record, directory, series=False)
-                    return self.json(list(runs.values()))
+                    return self.json(runtime.runs())
                 if route.startswith('/api/runs/'):
                     run_id = route[len('/api/runs/'):]
+                    registered = None
+
+                    def resolve_source(source_id):
+                        entries = registered if registered is not None else experiments.run_entries()
+                        if source_id not in entries:
+                            return store.source_detail(source_id)
+                        source, folder = entries[source_id]
+                        prior = experiments.native_store(folder).detail(folder.name, include_source=False)
+                        return {**prior, 'id': source['id']}
+
                     try:
-                        detail = store.detail(run_id)
+                        detail = store.detail(run_id, resolve_source=resolve_source)
                     except ValueError:
                         snapshot = experiments.scan()
-                        run, directory = experiments.run_entries(snapshot=snapshot)[run_id]
+                        registered = experiments.run_entries(snapshot=snapshot)
+                        run, directory = registered[run_id]
                         study = next(folder for folder in snapshot.folders if folder in directory.parents)
                         if run['native_series']:
-                            detail = experiments.native_run(run, directory)
+                            detail = experiments.native_run(run, directory, resolve_source=resolve_source)
                         else:
                             detail = next(item for item in experiments.detail(run['study_id'], snapshot=snapshot)['runs'] if item['id'] == run_id)
                     else:
@@ -147,7 +187,7 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                     return self.error(404, 'not_found', '没有找到对应档案或附件')
                 LOG.exception('观测台读到非法数据')
                 return self.error(500, 'invalid_data', '观测台数据格式无效')
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 return
             except (OSError, TypeError):
                 LOG.exception('观测台读取失败')
@@ -201,10 +241,12 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
             self.send_header('Content-Length', '0')
             self.end_headers()
 
-        def respond_headers(self, content_type, length, status=200):
+        def respond_headers(self, content_type, length, status=200, *, download=None):
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(length))
+            if download:
+                self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(download, safe=''))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
@@ -223,9 +265,13 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
         def file(self, path):
             body = path.read_bytes()
             content_type = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+            download = None
             if path.suffix == '.js':
                 content_type = 'text/javascript'
-            self.respond_headers(content_type, len(body))
+            elif path.suffix.lower() == '.csv':
+                content_type = 'text/csv; charset=utf-8'
+                download = path.name
+            self.respond_headers(content_type, len(body), download=download)
             self.wfile.write(body)
 
         def log_message(self, *args):
@@ -248,7 +294,7 @@ def main():
             if args.studies:
                 parser.error('--demo supplies its own study directory')
             from demo import populate
-            folder = Path(resources.enter_context(TemporaryDirectory(prefix='experiment-demo-')))
+            folder = demo_directory(resources)
             args.root, args.studies = populate(folder)
         store = Store(args.root)
         if not store.root.is_dir():
@@ -267,8 +313,13 @@ def main():
             resources.callback(stop.set)
             live.refresh()
             Thread(target=live.poll, args=(stop,), daemon=True).start()
-        server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(store, args.studies, live=live, demo=args.demo))
-        print(f'Monitor: http://127.0.0.1:{args.port}', flush=True)
+        try:
+            server = ObservatoryServer(('127.0.0.1', args.port), make_handler(store, args.studies, live=live, demo=args.demo))
+        except OSError as exc:
+            if exc.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(exc, 'winerror', None) in (10048, 10013):
+                parser.error(f'端口 {args.port} 已被占用或禁止监听，请用 --port 指定其他端口。')
+            raise
+        print(f'Monitor: http://127.0.0.1:{server.server_port}', flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -279,4 +330,5 @@ def main():
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     main()

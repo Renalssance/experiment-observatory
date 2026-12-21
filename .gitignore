@@ -1,6 +1,12 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-*/
+venv/
+.env
+.env.local
 results/
+/studies/
+/experiment-archive.zip
 published/
 node_modules/

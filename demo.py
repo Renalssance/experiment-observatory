@@ -68,14 +68,19 @@ def populate(root: Path):
                 correct = round(value * 100)
                 a, b = correct // 2, correct - correct // 2
                 dump(run/'validation_matrix.json', {"matrix": [[a, 5000-a], [5000-b, b]]})
+                (run/'validation_confusion.csv').write_text(
+                    f"真实类别 / 预测类别,0,1\n0,{a},{5000-a}\n1,{5000-b},{b}\n", encoding='utf-8')
                 losses = [dict(step=i, loss=round(1.4*math.exp(-i/38)+0.13+0.04*math.sin(i), 3)) for i in range(101)]
                 (run / "train.jsonl").write_text("".join(json.dumps(row)+"\n" for row in losses), encoding="utf-8")
-            dump(run / "status.json", dict(status=state, step=rows[-1]["step"], selected_step=rows[-1]["step"], validation=rows[-1]["metrics"]))
+            receipt = dict(status=state, step=rows[-1]["step"], selected_step=rows[-1]["step"], validation=rows[-1]["metrics"])
+            if stopped:
+                receipt['error'] = '模拟批量推理超时，第 50 步后中止。以下数值为最后一次成功采样。'
+            dump(run / "status.json", receipt)
             dump(run / "monitor.json", dict(status=state, phase="failed" if stopped else "finished",
                                              step=rows[-1]["step"]))
             metadata = json.loads((run/"run.json").read_text(encoding="utf-8"))
             dump(run/"run.json", {**metadata, "validation": rows[-1]["metrics"], "evaluation_step": rows[-1]["step"]})
-            report.append(f"| {variant} | {rows[-1]['step']} | {value} |")
+            report.append(f"| {variant} | {rows[-1]['step']} | {value:.2f} |")
         manifest = json.loads((study/"experiment.json").read_text(encoding="utf-8"))
         reference = comparisons[-1]  # Preserve the declared summary of the last variant.
         step, measured, _ = reference["points"][-1]
@@ -102,3 +107,13 @@ def populate(root: Path):
          running=False, curves=curves, steps_per_epoch=5, epochs=20, seed=42,
          labels=dict(plans[0][-1]), validation_label="验证准确率", train_label="训练损失"))
     return results, studies
+
+
+if __name__ == '__main__':
+    import sys
+    from tempfile import TemporaryDirectory
+
+    if sys.argv[1:] == ['--own-directory']:
+        with TemporaryDirectory(prefix='experiment-demo-') as folder:
+            print(folder, flush=True)
+            sys.stdin.buffer.read(1)

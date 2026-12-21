@@ -7,11 +7,48 @@ function chartYScale(points) {
   return {ymin, range, Y: value => 202 - (value - ymin) / range * 176};
 }
 
+function chartAxisLabel(value, step) {
+  if (!value) return '0';
+  const digits = Math.max(0, Math.ceil(-Math.log10(step)) + 1);
+  if (digits > 6 || Math.abs(value) >= 1e6) return value.toExponential(2).replace('e+', 'e');
+  return String(Number(value.toFixed(digits)));
+}
+
+function chartSamples(series) {
+  const byStep = new Map();
+  series.forEach(({name, points}, index) => {
+    for (const {x,y} of points) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (!byStep.has(x)) byStep.set(x, {x, values:[]});
+      byStep.get(x).values.push({name, y, index});
+    }
+  });
+  const rows = [...byStep.values()].sort((a,b) => a.x-b.x);
+  function nearest(step) {
+    let lo=0, hi=rows.length-1;
+    while (lo<hi) {
+      const mid = (lo+hi) >> 1;
+      if (rows[mid].x < step) lo=mid+1;
+      else hi=mid;
+    }
+    return lo && step-rows[lo-1].x <= rows[lo].x-step ? lo-1 : lo;
+  }
+  return {rows, nearest};
+}
+
+function plotRun(d, key, value) {
+  const source = d.continuation;
+  const offset = source && source.step_mode !== 'absolute' ? source.step : 0;
+  const points = (rows, shift) => rows.filter(r=>Number.isFinite(r.step)).map(r=>({x:r.step+shift, y:value(r)}));
+  const current = {name:d.id, points:points(d[key],offset)};
+  return source ? [{name:source.run_id, points:points(source[key],0)},current] : [current];
+}
+
 function mountRuntime(root, runId, studyId) {
   const $ = id => root.querySelector(`#${id}`);
   const colors = ['var(--accent)', 'var(--steel)', 'var(--sage)'];
-  const labels = {RUNNING:'运行中',COMPLETED:'已完成',PASS:'检查通过',FAILED:'失败',TIME_LIMIT:'达到时间上限',STOPPED:'已停止',STALE:'心跳超时 · 待确认',UNCONFIRMED:'旧记录 · 状态待确认'};
-  const phases = {preparing:'准备数据',loading_model:'加载模型',forward:'前向检查',training:'训练',validation:'验证',final_evaluation:'最终评估',exporting:'保存预测',finished:'已结束'};
+  const labels = states;
+  const phases = {preparing:'准备数据',loading_model:'加载模型',forward:'前向检查',train:'训练',training:'训练',validation:'验证',final_evaluation:'最终评估',exporting:'保存预测',finished:'已结束'};
   const recordClock = new Intl.DateTimeFormat('zh-CN', {
     timeZone:'Asia/Shanghai', year:'numeric', month:'2-digit', day:'2-digit',
     hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23',
@@ -144,6 +181,58 @@ function mountRuntime(root, runId, studyId) {
   }
 
   function svgElement(tag, attrs={}){const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v]of Object.entries(attrs))e.setAttribute(k,v);return e;}
+  function inspectChart(box, svg, series, X, Y, percent, xmax) {
+    const {rows, nearest} = chartSamples(series);
+    const guide = svgElement('g', {class:'chart-guide'});
+    const tip = el('div','chart-readout');
+    tip.setAttribute('role','status');
+    tip.hidden = true;
+    box.append(tip);
+    svg.append(guide);
+    svg.setAttribute('tabindex', '0');
+    svg.setAttribute('aria-label', svg.getAttribute('aria-label')+'，左右方向键逐步查看，Esc 关闭读数');
+    let index = -1;
+    function show(next) {
+      if (index === next) return;
+      index = next;
+      const {x,values} = rows[next];
+      const cx = X(x);
+      guide.replaceChildren(svgElement('line',{x1:cx,x2:cx,y1:26,y2:202}));
+      tip.classList.toggle('align-right',cx < 290);
+      tip.replaceChildren(el('strong','',`第 ${x} 步`));
+      for (const sample of values) {
+        const color = colors[sample.index%colors.length];
+        guide.append(svgElement('circle',{cx,cy:Y(sample.y),r:4,fill:color}));
+        const line = el('div');
+        const value = percent ? Number(sample.y.toPrecision(12))+'%' : String(sample.y);
+        line.append(el('span','',sample.name),el('b','',value));
+        tip.append(line);
+      }
+      tip.hidden=false;
+    }
+    function hide() {
+      tip.hidden=true;
+      guide.replaceChildren();
+      index=-1;
+    }
+    function pointer(event) {
+      const matrix = svg.getScreenCTM();
+      if (!matrix) return;
+      const point = new DOMPoint(event.clientX,event.clientY).matrixTransform(matrix.inverse());
+      show(nearest((point.x-X(0))/(X(xmax)-X(0))*xmax));
+    }
+    svg.onpointermove = svg.onpointerdown = pointer;
+    svg.onpointerleave = event => { if (event.pointerType !== 'touch') hide(); };
+    svg.onfocus = () => { if (index < 0) show(0); };
+    svg.onblur = hide;
+    svg.onkeydown = event => {
+      if (event.key === 'Escape') return hide();
+      const target = {ArrowLeft:index-1,ArrowRight:index+1,Home:0,End:rows.length-1}[event.key];
+      if (!finite(target)) return;
+      event.preventDefault();
+      show(Math.max(0,Math.min(rows.length-1,target)));
+    };
+  }
   function chart(box, series, percent=false, join=0){
     box.replaceChildren();
     const all=series.flatMap(s=>s.points).filter(p=>finite(p.x)&&finite(p.y));
@@ -151,28 +240,39 @@ function mountRuntime(root, runId, studyId) {
     const svg=svgElement('svg',{viewBox:'0 0 560 240',role:'img','aria-label':box.parentElement.querySelector('h3').textContent});
     const xmax=all.reduce((m,p)=>Math.max(m,p.x),1);
     const {ymin, range, Y} = chartYScale(all);
-    const X=x=>48+x/xmax*494;
-    for(let i=0;i<5;i++){const y=ymin+i*range/4;svg.append(svgElement('line',{x1:48,y1:Y(y),x2:542,y2:Y(y),class:'grid'}));const t=svgElement('text',{x:40,y:Y(y)+3,'text-anchor':'end'});t.textContent=y.toFixed(range<1?2:1)+(percent?'%':'');svg.append(t);}
+    const axisLabels=Array.from({length:5},(_,i)=>chartAxisLabel(ymin+i*range/4, range/4)+(percent?'%':''));
+    const left=Math.max(48,12+8*Math.max(...axisLabels.map(t=>t.length)));
+    const X=x=>left+x/xmax*(542-left);
+    axisLabels.forEach((label,i)=>{
+      const y=Y(ymin+i*range/4);
+      svg.append(svgElement('line',{x1:left,y1:y,x2:542,y2:y,class:'grid'}));
+      const t=svgElement('text',{x:left-8,y:y+3,'text-anchor':'end'});
+      t.textContent=label;
+      svg.append(t);
+    });
     const ticks=Math.min(4,Math.ceil(xmax));
     for(let i=0;i<=ticks;i++){
-      const x=xmax*i/ticks,t=svgElement('text',{x:X(x),y:224,'text-anchor':'middle'});
+      const x=xmax*i/ticks,t=svgElement('text',{x:X(x),y:224,'text-anchor':i===ticks?'end':'middle'});
       t.textContent=Math.round(x);
       svg.append(t);
     }
     const axis=svgElement('text',{x:542,y:238,'text-anchor':'end'});axis.textContent=join?'累计训练步数':'本次运行步数';svg.append(axis);
     if(join){
       svg.append(svgElement('line',{x1:X(join),y1:26,x2:X(join),y2:202,stroke:colors[0],'stroke-dasharray':'5 4'}));
-      const label=svgElement('text',{x:X(join)+4,y:22});label.textContent=`继承于第 ${join} 步`;svg.append(label);
+      const label=svgElement('text',{x:Math.min(432,X(join)+4),y:22});label.textContent=`继承于第 ${join} 步`;svg.append(label);
     }
     const legend=el('div','legend');
     series.forEach((s,i)=>{const points=s.points.filter(p=>finite(p.x)&&finite(p.y));if(!points.length)return;svg.append(svgElement('polyline',{points:points.map(p=>`${X(p.x)},${Y(p.y)}`).join(' '),stroke:colors[i%3],class:'trace'}));
-      // Native SVG titles expose exact values without a chart dependency.
-      const stride=Math.max(1,Math.ceil(points.length/400));points.filter((p,j)=>j%stride===0||j===points.length-1).forEach(p=>{const dot=svgElement('circle',{cx:X(p.x),cy:Y(p.y),r:3,fill:colors[i%3],'fill-opacity':points.length>20?'.12':'.8'});const title=svgElement('title');title.textContent=`${s.name} · step ${p.x}: ${p.y.toFixed(4)}${percent?'%':''}`;dot.append(title);svg.append(dot);});
+      const stride=Math.max(1,Math.ceil(points.length/400));
+      points.forEach((p,j)=>{
+        if(j%stride===0 || j===points.length-1) svg.append(svgElement('circle',{cx:X(p.x),cy:Y(p.y),r:3,fill:colors[i%3],'fill-opacity':points.length>20?'.12':'.8'}));
+      });
       const item=el('span');item.append(el('i','color-'+i),document.createTextNode(s.name));
       const last=points.at(-1);
       item.append(el('b','metric-last',`第 ${last.x} 步 · ${last.y.toFixed(percent?2:4)}${percent?'%':''}`));
       legend.append(item);
     });box.append(svg,legend);
+    inspectChart(box,svg,series,X,Y,percent,xmax);
   }
   function renderBars(box, card) {
     const scale=card.unit==='fraction'?100:1;
@@ -216,22 +316,12 @@ function mountRuntime(root, runId, studyId) {
     box.append(wrap);
   }
 
-  function plotRun(d, key, value) {
-    const source=d.continuation;
-    const join=source?.step||0;
-    const points=(rows,offset)=>rows.filter(row=>finite(row.step)).map(row=>({x:row.step+offset,y:value(row)}));
-    const current={name:d.id,points:points(d[key],join)};
-    return source ? [{name:source.run_id,points:points(source[key],0)},current] : [current];
-  }
-
   function validationSeries(d, metric, unit) {
     const factor=unit==='fraction'?100:1;
-    const hasTestChart=d.charts?.some(card=>card.type==='test'&&card.field===metric);
-    const hasDiagnostic=d.charts?.some(card=>card.series?.some(line=>line.source==='train_diag'&&line.field===metric));
-    const inValidation=row=>!(hasTestChart&&row.split==='test'||hasDiagnostic&&row.split==='train_diag');
+    const inValidation=row=>row.split!=='test' && row.split!=='train_diag';
     const splits = [...new Set(d.val.filter(inValidation).map(row => row.split))];
     if (!d.continuation && splits.length > 1) {
-      const labels = {dev:'开发区',train_diag:'固定训练区', development:'开发区', validation:'验证区', test:'测试区'};
+      const labels = {dev:'开发区', development:'开发区', validation:'验证区', val:'验证区'};
       return splits.map(split => ({
         name: labels[split] || split || '未注明划分',
         points: d.val.filter(row => row.split===split && finite(row.step) && finite((row.metrics||row)[metric]))
@@ -247,8 +337,13 @@ function mountRuntime(root, runId, studyId) {
     const hasMemory=d.telemetry?.some(r=>finite(r.allocated_gib));
     if(hasLoss) cards.push({id:'loss',type:'loss',title:'训练损失',note:'每步记录的优化目标'});
     const isIoU=['miou_fixed19_absent_zero','miou_present_union'].includes(metric);
-    cards.push({id:'validation',type:'validation',field:metric,title:metric||'验证指标',unit:isIoU?'fraction':''});
-    for(const [label,rows,skip] of [['训练',d.train,['loss']],['验证',d.val,[metric]],['测量',d.telemetry,['allocated_gib']]]){
+    const validation=d.val.filter(r=>r.split!=='test' && r.split!=='train_diag');
+    if(metric && (validation.length || d.continuation?.val?.length)) {
+      cards.push({id:'validation',type:'validation',field:metric,title:metric,unit:isIoU?'fraction':''});
+    }
+    for(const [label,rows,skip] of [['训练',d.train,['loss']],['验证',validation,[metric]],
+        ['测试',d.val.filter(r=>r.split==='test'),[]],['训练诊断',d.val.filter(r=>r.split==='train_diag'),[]],
+        ['测量',d.telemetry,['allocated_gib']]]){
       const lines=new Map();
       for(const row of rows||[]) for(const [k,v] of Object.entries(row.metrics||row)){
         if(!finite(v)||!finite(row.step)||[...skip,'epoch','step','pid','started','finished','heartbeat'].includes(k)) continue;
@@ -329,14 +424,6 @@ function mountRuntime(root, runId, studyId) {
     grid.replaceChildren(...panels);
   }
 
-  function summaryValue(card, value) {
-    if(!finite(value)) return '';
-    if(card.raw) return String(value);
-    const scale=card.unit==='fraction'?100:1;
-    const suffix=['fraction','percent'].includes(card.unit)?'%':card.unit==='pp'?' 个百分点':card.unit?' '+card.unit:'';
-    return (value*scale).toFixed(card.precision)+suffix;
-  }
-
   function renderSummaries(d) {
     const c=d.config||{}, m=d.monitor||{}, s=d.status||{};
     const evaluationOnly=c.mode==='evaluation';
@@ -355,7 +442,7 @@ function mountRuntime(root, runId, studyId) {
           if(['inspect','witness'].includes(c.mode)) value='不适用';
           else if(finite(step)) value=c.steps?`${step} / ${c.steps}`:`${step} 步`;
         }
-        note=note||(m.phase?(phases[m.phase]||labels[String(m.phase).toUpperCase()]||m.phase):'旧运行未记录阶段');
+        note=note||(m.phase?(phases[m.phase]||labels[String(m.phase).toUpperCase()]||m.phase):'未记录运行阶段');
       }else if(card.source==='memory'){
         value=summaryValue(card,m.allocated_gib??s.peak_allocated_gib);
         const peak=summaryValue(card,m.peak_allocated_gib);
@@ -365,11 +452,23 @@ function mountRuntime(root, runId, studyId) {
       }
       const panel=el('article','sheet');
       panel.dataset.summary=card.id;
-      panel.append(el('h3','',title),el('strong',value?'':'missing-value',value||'暂无数据'));
+      const number = el('strong',value?'':'missing-value',value||'暂无数据');
+      if(value) {
+        number.title=card.unit==='B' && finite(card.value) ? card.value+' B' : value;
+        if(value.length>8) number.classList.add('long-value');
+      }
+      panel.append(el('h3','',title),number);
       if(note) panel.append(el('small','',note));
       return panel;
     });
     $('run-summaries').replaceChildren(...panels);
+  }
+
+  function updateHeartbeat() {
+    const pill = $('subtitle').querySelector('[data-kind=heartbeat] dd');
+    if (!pill) return;
+    const seconds = Math.max(0,Math.floor(Date.now()/1000-Number(pill.dataset.time)));
+    pill.textContent=seconds<3600 ? `${seconds} 秒前` : pill.title;
   }
 
   function renderBaseline(d) {
@@ -380,8 +479,17 @@ function mountRuntime(root, runId, studyId) {
       ['gpu', /nvidia|cuda|geforce|radeon/i.test(c.device || '') ? 'GPU' : '设备', c.device || '设备未记录'],
       ['host', '主机', d.host],
       ['tuning', scope === 'full-finetune' ? '微调方式' : '运行范围', scope || '运行记录'],
+      ['heartbeat', '最近心跳', ['RUNNING','STALE'].includes(d.state) && finite(m.heartbeat) ? recordClock.format(m.heartbeat*1000) : null],
     ]);
-    $('notice').textContent=d.state==='UNCONFIRMED'?'该旧记录没有进程心跳，不能据此判定任务仍在运行。':d.state==='STALE'?'超过 120 秒没有收到心跳。可能是进程结束或连接问题，请检查服务器。':s.error?`${s.error_type||'错误'}: ${s.error}`:'';
+    const beat = $('subtitle').querySelector('[data-kind=heartbeat] dd');
+    if(beat) {
+      beat.title=beat.textContent;
+      beat.dataset.time=m.heartbeat;
+      updateHeartbeat();
+    }
+    const warning = d.state==='UNCONFIRMED'?'未记录有效心跳，无法确认任务是否仍在运行。':
+      d.state==='STALE'?'超过 120 秒没有收到心跳。请检查运行进程和连接。':'';
+    $('notice').textContent=[warning, s.error ? `${s.error_type||'错误'} · ${s.error}` : m.error, s.note || m.note || d.note].filter(Boolean).join(' ');
     if(d.continuation){
       const source=d.continuation;
       const link=el('a','',source.run_id);
@@ -460,7 +568,7 @@ function mountRuntime(root, runId, studyId) {
     $('state').dataset.state = record.state;
     $('state').textContent = text;
     $('state').className = 'badge' + (record.state === 'FAILED' ? ' fail' :
-      ['STALE','UNCONFIRMED','TIME_LIMIT'].includes(record.state) ? ' warn' : '');
+      ['STALE','UNCONFIRMED','TIME_LIMIT','INTERRUPTED','CANCELLED','CANCELED','STOPPED'].includes(record.state) ? ' warn' : '');
     $('run-detail-link').hidden = !record.detail_url;
     if(record.detail_url) $('run-detail-link').href = record.detail_url;
     $('run-archive-link').hidden = !record.archive_url;
@@ -477,6 +585,7 @@ function mountRuntime(root, runId, studyId) {
     $('notice').textContent = '';
     $('warnings').textContent = '';
     $('empty-run').hidden = false;
+    $('empty-run').className = 'muted';
     $('empty-run').textContent = message;
   }
 
@@ -508,6 +617,7 @@ function mountRuntime(root, runId, studyId) {
       } else if (record.kind === 'registered') {
         const run = data;
         heading({...record, state:run.state});
+        $('notice').textContent = run.error || run.note || '';
         metadata('subtitle', [['host', '主机', run.host || '执行主机未记录']]);
         $('warnings').textContent = (run.warnings||[]).join('；');
         $('campaign').liveMarkup = '';
@@ -578,7 +688,12 @@ function mountRuntime(root, runId, studyId) {
       } else if (!current && requested) {
         detailRequest += 1;
         $('run-heading').hidden = true;
-        clearDetail(`找不到运行记录「${requested}」。记录可能已隐藏或尚未同步。`);
+        clearDetail('');
+        const back=el('a','button','返回运行列表');
+        back.href='/runs';
+        $('empty-run').className='sheet run-missing';
+        $('empty-run').append(el('h2','','运行记录不存在'),
+          el('p','muted',`找不到「${requested}」。记录可能已隐藏或尚未同步。`),back);
         list();
       } else if (current || fallback) {
         await select(current || fallback);
@@ -670,7 +785,10 @@ function mountRuntime(root, runId, studyId) {
   });
   refresh();
   const timer = setInterval(() => {
-    if ($('auto').checked && !document.hidden) refresh();
+    if (!document.hidden) {
+      updateHeartbeat();
+      if ($('auto').checked) refresh();
+    }
   }, 3000);
   return () => {
     mounted = false;

@@ -101,15 +101,21 @@
 .runtime-notice:empty { display: none; }
 
 .runtime-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-.runtime-stats article { padding: 12px 14px; }
+.runtime-stats article { padding: 12px 14px; container-type: inline-size; }
 .runtime-stats h3 { font-size: 12px; font-weight: 600; color: var(--muted); }
 .runtime-stats strong {
   display: block;
   margin: 4px 0;
   font: 680 clamp(16px, 2.1vw, 26px)/1.25 var(--heading);
   font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.runtime-stats strong.long-value { font-size: clamp(13px, 12cqw, 24px); }
+.run-missing { padding: clamp(18px, 4vw, 42px); overflow-wrap: anywhere; }
+.run-missing p { margin: 8px 0 16px; }
+.run-missing a { display: inline-block; }
 .runtime-stats small { display: block; color: var(--muted); font-size: 12px; }
 
 .runtime-tabs { display: flex; flex-wrap: wrap; gap: 5px; padding-bottom: 7px; border-bottom: 1px solid var(--line); }
@@ -121,8 +127,21 @@
 .runtime-panel { min-width: 0; padding: 15px; }
 .runtime-panel p { margin-top: 5px; font-size: 12px; }
 
-.chart svg { display: block; width: 100%; height: auto; }
-.chart text { fill: var(--muted); font: 10px var(--mono); }
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; height: auto; cursor: crosshair; touch-action: pan-y; }
+.chart-guide { pointer-events: none; }
+.chart-guide line { stroke: var(--steel); stroke-dasharray: 3 3; }
+.chart-guide circle { stroke: var(--card); stroke-width: 1.5; }
+.chart-readout {
+  position: absolute; top: 6%; left: 3%; z-index: 1; max-width: 56%; pointer-events: none;
+  border: 1px solid var(--line); background: var(--card); border-radius: 8px;
+  box-shadow: var(--card-shadow); padding: 7px 10px; font-size: 12px; overflow-wrap: anywhere;
+}
+.chart-readout.align-right { right: 3%; left: auto; }
+.chart-readout strong { color: var(--accent); }
+.chart-readout div { display: flex; gap: 8px; justify-content: space-between; align-items: baseline; }
+.chart-readout b { font: 600 12px var(--mono); }
+.chart text { fill: var(--muted); font: 13px var(--mono); }
 .chart .grid { stroke: var(--line); }
 .chart .trace { fill: none; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .chart .legend { margin-top: 5px; overflow-wrap: anywhere; }
@@ -220,3 +239,4 @@
 .run-pill[data-kind="gpu"] { background: #f6e9e2; }
 .run-pill[data-kind="host"] { background: #eeece8; }
 .run-pill[data-kind="tuning"] { background: #eff0e4; }
+.run-pill[data-kind="heartbeat"] { background: #e8f1e9; }

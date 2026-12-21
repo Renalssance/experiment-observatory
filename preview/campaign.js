@@ -114,7 +114,11 @@ const campaignView = (() => {
 
   function results(runs, linkRuns = true, title = '各次运行的登记结果') {
     const fields = ['运行 ID', '组别', '种子', '执行主机', '状态', '已登记验证结果', '已登记测试结果', '评估检查点'];
-    const metric = value => Number.isFinite(value) ? `${(100*value).toFixed(3)}%` : value && typeof value === 'object' ? Object.entries(value).map(([k,v]) => escape(k)+' '+escape(v)).join(' · ') : '—';
+    const metric = (value, formats) => {
+      if (Number.isFinite(value)) return score(100*value);
+      const fields = Object.entries(value?.metrics || value || {}).filter(([,v])=>Number.isFinite(v));
+      return fields.map(([k,v]) => escape(k)+' '+displayMetric(v,k,formats?.[k])).join(' · ') || '—';
+    };
     return `<section class="section"><div class="section-head"><h2>${linkRuns ? title : '本次运行结果'}</h2></div><div class="sheet table-wrap" tabindex="0" role="region" aria-label="运行与结果"><table class="run-table">
       <thead><tr>${fields.map(field => `<th scope="col">${field}</th>`).join('')}</tr></thead><tbody>
       ${runs.map(run => {
@@ -128,7 +132,7 @@ const campaignView = (() => {
         return `<tr><td>${linkRuns ? `<a href="/runs/${encodeURIComponent(run.id)}">${name}</a>` : name}</td>
           <td>${escape(liveGroups[run.group]?.label || run.group || '—')}</td><td>${escape(run.seed ?? '—')}</td>
           <td>${escape(run.host || '—')}</td><td>${statusBadge(run.state)}</td>
-          <td>${metric(run.validation)}</td><td>${metric(run.test)}</td><td>${checkpoint}
+          <td>${metric(run.validation,run.metric_formats?.validation)}</td><td>${metric(run.test,run.metric_formats?.test)}</td><td>${checkpoint}
           ${selected.sha ? `<br><code title="${escape(selected.sha)}">${escape(selected.sha.slice(0, 12))}</code>` : ''}</td></tr>`;
       }).join('')}</tbody></table></div></section>`;
   }

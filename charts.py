@@ -121,6 +121,23 @@ def summary_cards(specifications, detail, run, test):
             detail['warnings'].append(f'charts.yaml · summaries.{key}: {exc}')
 
 
+def evaluation_formats(config, run, dataset):
+    """Reuse configured summary units without changing raw experiment metrics."""
+    settings = run.get('config')
+    dataset = run.get('dataset') or (settings.get('dataset') if isinstance(settings, dict) else None) or dataset
+    if isinstance(dataset, dict):
+        dataset = dataset.get('name') or dataset.get('id')
+    summary = specs(config, dataset, run['study_id'], run['native_series'])
+    fixed = 'miou_fixed19_absent_zero'
+    detail = dict(warnings=[], iou_field=fixed if fixed in flattened(run.get('validation')) else 'miou_present_union')
+    formats = {}
+    for card in summary_cards(summary, detail, run, run.get('test')):
+        split = card['source']
+        if split in ('validation', 'test') and 'value' in card and not card.get('raw'):
+            formats.setdefault(split, {}).setdefault(card['field'], dict(unit=card['unit'], precision=card['precision']))
+    return formats
+
+
 def filename(name, suffixes):
     if not isinstance(name, str) or not re.fullmatch(r'[\w.-]+', name) or Path(name).suffix.lower() not in suffixes:
         raise ValueError('文件名或格式无效')
@@ -256,6 +273,8 @@ def attach_charts(detail, directory, study, run):
             unit = spec.get('unit', '')
             if unit not in ('', 'fraction', 'percent', 'pp'):
                 raise ValueError('单位无效')
+            if kind not in ('loss', 'validation', 'class_iou', 'auto', 'line', 'test', 'bars', 'matrix', 'image'):
+                raise ValueError('图表类型无效')
             card = dict(id=str(key), type=kind, title=title, unit=unit,
                         note=str(spec.get('note', '')), wide=spec.get('wide') is True)
             charts.append(card)
@@ -309,7 +328,5 @@ def attach_charts(detail, directory, study, run):
                     image(card, spec['image'])
             elif kind == 'image':
                 image(card, spec['file'])
-            else:
-                raise ValueError('图表类型无效')
         except (KeyError, TypeError, AttributeError, ValueError, OSError, csv.Error, OverflowError) as exc:
             warnings.append(f'charts.yaml · {key}: {exc}')

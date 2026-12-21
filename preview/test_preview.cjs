@@ -153,3 +153,77 @@ test('signed metrics fit the chart and higher values plot above lower values', (
     if (values[0] !== values[1]) assert.ok(Y(values[0]) > Y(values[1]));
   }
 });
+
+const runtimeScript = readFileSync(join(__dirname, '..', 'static', 'app.js'), 'utf8');
+function runtimeHelper(name) {
+  return vm.runInNewContext(runtimeScript.slice(0, runtimeScript.indexOf('function mountRuntime')) +
+    '\ntypeof '+name+' === "function" ? '+name+' : null');
+}
+
+test('axis labels distinguish small, signed and large samples', () => {
+  const format = runtimeHelper('chartAxisLabel');
+  assert.ok(format);
+  for (const step of [.0025, .00054, 2.5e-10, 2.5e8]) {
+    const labels = [0,1,2,3,4].map(i=>format((i-2)*step, step));
+    assert.equal(new Set(labels).size,5);
+    assert.ok(labels.every(label=>label.length<=9));
+  }
+});
+
+test('nearest step returns every co-sampled value without interpolation', () => {
+  const samples = runtimeHelper('chartSamples');
+  assert.ok(samples);
+  const points = samples([{name:'a',points:[{x:0,y:0},{x:10,y:1}]},
+                          {name:'b',points:[{x:10,y:-2},{x:20,y:0.0025}]}]);
+  assert.equal(points.nearest(8),1);
+  assert.deepEqual(Array.from(points.rows[1].values, v=>v.y), [1,-2]);
+  assert.equal(points.rows[points.nearest(200)].values.length,1);
+  assert.equal(points.nearest(-1),0);
+});
+
+test('cumulative coordinates offset only relative logs', () => {
+  const plot = runtimeHelper('plotRun');
+  assert.ok(plot);
+  for (const [step_mode,step] of [['relative',1],['absolute',11]]) {
+    const d = {id:'b',train:[{step,loss:.4}],continuation:{run_id:'a',step:10,step_mode,train:[{step:10,loss:.5}]}};
+    assert.deepEqual(Array.from(plot(d,'train',r=>r.loss),s=>s.points[0].x),[10,11]);
+  }
+});
+
+test('resumed validation never joins test samples into the same trace', () => {
+  const helpers = runtimeScript.slice(0, runtimeScript.indexOf('function mountRuntime')) +
+    runtimeScript.slice(runtimeScript.indexOf('  function validationSeries'), runtimeScript.indexOf('  function renderCards'));
+  const {validationSeries,discoverCharts} = vm.runInNewContext(helpers+' \n({validationSeries,discoverCharts})',
+    {finite:Number.isFinite});
+  const run = {id:'child',train:[],val:[{step:1,score:.7},{step:2,score:.9,split:'test'}],
+    continuation:{run_id:'parent',step:10,val:[{step:10,score:.6},{step:10,score:.8,split:'test'}]}};
+  const series = validationSeries(run,'score','');
+  assert.deepEqual(Array.from(series,s=>Array.from(s.points,p=>p.y).filter(Number.isFinite)),[[.6],[.7]]);
+  const charts = discoverCharts(run,{metric:'score'});
+  assert.ok(charts.some(c=>c.title.includes('测试') && c.points?.[0].y===.9));
+});
+
+test('time mode falls back once and active strip links individual visible runs', () => {
+  const ctx = vm.createContext({document:{getElementById:()=>({addEventListener(){}}),addEventListener(){}}});
+  vm.runInContext(script.slice(0, script.indexOf("document.addEventListener('click'")), ctx);
+  assert.equal(vm.runInContext("typeof defaultTimeWindow",ctx),'function');
+  vm.runInContext("studies={a:{id:'a',date:'2026-12-05',status:'RUNNING'},b:{id:'b',date:''}}",ctx);
+  assert.equal(vm.runInContext("defaultTimeWindow(Date.parse('2026-12-21')/1000).days",ctx),30);
+  assert.equal(vm.runInContext("defaultTimeWindow(Date.parse('2026-12-06')/1000).days",ctx),7);
+  assert.equal(vm.runInContext("defaultTimeWindow(Date.parse('2027-02-06')/1000).to",ctx),'2026-12-05');
+  const html = vm.runInContext("activeContent([{id:'local-1',study_id:'local',state:'RUNNING'}, {id:'seed',study_id:'a',state:'RUNNING'}, {id:'done',state:'COMPLETED'}])",ctx);
+  assert.match(html,/href="\/runs\/local-1"/);
+  assert.match(html,/href="\/runs\/seed"/);
+  assert.doesNotMatch(html,/\/runs\/done|\/experiments\/a/);
+  assert.match(vm.runInContext("statusBadge('INTERRUPTED')",ctx),/已中断/);
+});
+
+test('percentage summaries and registered results keep two decimals', () => {
+  const ctx = vm.createContext({document:{getElementById:()=>({addEventListener(){}}),addEventListener(){}}});
+  vm.runInContext(readFileSync(join(__dirname,'campaign.js'),'utf8')+script.slice(0,script.indexOf("document.addEventListener('click'")),ctx);
+  assert.match(vm.runInContext("metricSummary({metric_label:'验证 (%)',metric:90})",ctx),/90\.00%/);
+  assert.match(vm.runInContext("campaignView.results([{id:'r',validation:{'验证 (%)':90}}])",ctx),/90\.00%/);
+  assert.match(vm.runInContext("metricSummary({metric:.9,metric_label:'验证',metric_format:{unit:'fraction',precision:3}})",ctx),/90\.000%/);
+  assert.match(vm.runInContext("metricSummary({metric_label:'验证 (%)',comparison:[{group:'a',points:[[1,90]]}]})",ctx),/90\.00%/);
+  assert.match(vm.runInContext("runRows([{group:'no_ib',budget:1,seed:42,points:[[1,90]]}],1,{metric_label:'验证 (%)'})",ctx),/90\.00%/);
+});

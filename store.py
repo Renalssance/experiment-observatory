@@ -6,6 +6,8 @@ from pathlib import Path, PurePosixPath
 from threading import Lock
 import time
 
+from inventory import entries
+
 
 def strict_json(text):
     def reject(value):
@@ -19,6 +21,8 @@ def strict_json(text):
 
 def monitor_state(monitor, status, metadata):
     state = monitor.get('status', status.get('status', metadata.get('status', metadata.get('state', 'UNCONFIRMED'))))
+    if not isinstance(state, str):
+        return 'UNCONFIRMED'
     if state == 'RUNNING':
         heartbeat = monitor.get('heartbeat')
         if not isinstance(heartbeat, (float, int)):
@@ -35,6 +39,7 @@ class Store:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.train_cache = {}
+        self.list_cache = {}
         self.cache_lock = Lock()
 
     def run_path(self, name):
@@ -154,7 +159,7 @@ class Store:
             warnings.append(f'{name}: {exc}')
             return []
 
-    def detail(self, name, series=True, *, include_source=True):
+    def detail(self, name, series=True, *, include_source=True, resolve_source=None):
         directory = self.run_path(name)
         warnings = []
         status = self.read(directory, 'status.json', warnings)
@@ -163,6 +168,7 @@ class Store:
         source = self.read(directory, 'observatory-import.json', warnings)
         state = monitor_state(monitor, status, metadata)
         result = dict(id=name, state=state, status=status, monitor=monitor,
+                       note=metadata.get('note'),
                        host=metadata.get('host') or source.get('host') or monitor.get('host'),
                        config=monitor.get('config') or status.get('config') or metadata.get('config') or {}, warnings=warnings,
                       modified=directory.stat().st_mtime)
@@ -189,7 +195,7 @@ class Store:
                 result['telemetry'] = [r for r in result['telemetry'] if r.get('session') == session]
             result['evaluations'] = self.evaluations(status, result['val'])
             if include_source:
-                continuation = self.continuation(name, metadata, result['config'])
+                continuation = self.continuation(name, metadata, result, resolve_source)
                 if continuation:
                     result['continuation'] = continuation
             if status.get('selected_epoch') and (directory/'SHA256_inventory.json').is_file():
@@ -203,15 +209,31 @@ class Store:
                     warnings.append('无法读取选中检查点摘要')
         return result
 
-    def continuation(self, name, metadata, config):
+    def source_detail(self, source_id):
+        try:
+            return self.detail(source_id, include_source=False)
+        except ValueError:
+            # Local URLs retain the directory name, even if run.json declares an alias.
+            for path in self.root.iterdir():
+                if not path.is_dir() or path.is_symlink() or path.resolve().parent != self.root:
+                    continue
+                run = self.read(path.resolve(), 'run.json', [])
+                if run.get('id', run.get('run_id')) == source_id:
+                    return self.detail(path.name, include_source=False)
+            raise
+
+    def continuation(self, name, metadata, result, resolve_source):
         source = metadata.get('resume_from')
+        mode = None
         if isinstance(source, dict):
-            source_id = source.get('run_id')
+            source_id = source.get('run_id') or source.get('run')
+            mode = source.get('step_mode')
             step = source.get('step')
             checkpoint = source.get('checkpoint')
             if type(step) is not int or step <= 0:
                 return None
         else:
+            config = result['config']
             checkpoint_path = config.get('init_task_checkpoint') if isinstance(config, dict) else None
             if not isinstance(checkpoint_path, str):
                 return None
@@ -220,11 +242,13 @@ class Store:
                 return None
             source_id, checkpoint = parts[-2:]
             step = None
-        if not isinstance(source_id, str) or source_id == name:
+        if not isinstance(source_id, str) or not source_id or source_id == metadata.get('id', metadata.get('run_id', name)):
             return None
         try:
-            prior = self.detail(source_id, include_source=False)
-        except (OSError, ValueError):
+            prior = (resolve_source or self.source_detail)(source_id)
+        except (OSError, ValueError, KeyError):
+            if isinstance(source, dict):
+                result['warnings'].append(f'找不到续训来源 {source_id}')
             return None
         if step is None and checkpoint == 'best.pt':
             receipt = prior['status']
@@ -236,7 +260,11 @@ class Store:
             return None
         def through(rows):
             return [row for row in rows if type(row.get('step')) is int and row['step'] <= step]
-        return dict(run_id=source_id, checkpoint=checkpoint, step=step,
+        if mode not in ('absolute', 'relative'):
+            first = next((r['step'] for key in ('train', 'val') for r in result[key]
+                          if type(r.get('step')) is int), None)
+            mode = 'absolute' if first is not None and first > step else 'relative'
+        return dict(run_id=prior['id'], checkpoint=checkpoint, step=step, step_mode=mode,
                     train=through(prior['train']), val=through(prior['val']))
 
     @staticmethod
@@ -264,6 +292,8 @@ class Store:
             step = status.get('test_step') if split == 'test' else selected
             sample_epoch = epoch
             if isinstance(final, dict) and final:
+                if isinstance(final.get('metrics'), dict):
+                    final = final['metrics']
                 if step is None:
                     matches = [r for r in samples if isinstance(r.get('metrics', r), dict)
                                and all(r.get('metrics', r).get(k) == v for k, v in final.items())]
@@ -274,8 +304,16 @@ class Store:
                     step = next((r.get('step') for r in reversed(samples) if r.get('epoch') == epoch), None)
                 if step is None and split == 'test' and not samples:
                     step = selected
+                if step is not None:
+                    sample = next((r for r in reversed(samples) if r.get('step') == step), {})
+                    values = sample.get('metrics', sample)
+                    if isinstance(values, dict):
+                        # Preserve the receipt's field order for automatic primary metric selection.
+                        extra = {k: v for k, v in values.items() if k not in final and k not in ('step', 'epoch', 'split')}
+                        final = {**final, **extra}
+                    sample_epoch = sample.get('epoch', sample_epoch)
             elif samples:
-                sample = samples[-1]
+                sample = next((r for r in reversed(samples) if step is not None and r.get('step') == step), samples[-1])
                 final = sample.get('metrics', sample)
                 step, sample_epoch = sample.get('step'), sample.get('epoch')
             if isinstance(final, dict) and final:
@@ -284,13 +322,27 @@ class Store:
 
     def runs(self):
         result = []
-        for path in self.root.iterdir():
-            if path.is_dir() and any((path/name).is_file() for name in
-                                     ('run.json', 'status.json', 'monitor.json', 'train.jsonl', 'val.jsonl')):
+        previous, current = self.list_cache, {}
+        for name, info in entries(self.root):
+            if info is not None:
+                continue
+            files = {key: (s.st_mtime_ns, s.st_size, s.st_ctime_ns, s.st_ino)
+                     for key, s in entries(self.root/name) if s is not None}
+            if not files.keys() & {'run.json', 'status.json', 'monitor.json', 'train.jsonl', 'val.jsonl'}:
+                continue
+            saved = previous.get(name)
+            if saved and saved[0] == files:
+                run = saved[1]
+                if run['state'] in ('RUNNING', 'STALE'):
+                    run = {**run, 'state': monitor_state(run['monitor'], run['status'], {'status': 'RUNNING'})}
+            else:
                 try:
-                    result.append(self.detail(path.name, series=False))
+                    run = self.detail(name, series=False)
                 except (OSError, ValueError):
                     continue
+            result.append(run)
+            current[name] = (files, run)
+        self.list_cache = current
         return sorted(result, key=lambda r: r['modified'], reverse=True)
 
     def artifact(self, run, name):

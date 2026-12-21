@@ -1,0 +1,57 @@
+# 与仓库 charts.yaml 同结构。按需将具体数据集条目合并到同名映射。
+summaries:
+  defaults:
+    main: {source: validation, field: '{primary}', title: '{metric}', show_step: true}
+    progress: &progress {source: progress, title: '{phase}进度'}
+  datasets:
+    my-classification:
+      acc: {source: validation, field: accuracy, title: 验证准确率, unit: fraction, show_step: true}
+      test: {source: test, field: accuracy, title: 测试准确率, unit: fraction, show_step: true, hide_without_record: true}
+      loss: {source: train, field: loss, title: 训练损失, precision: 3}
+      progress: *progress
+    my-segmentation:
+      miou: {source: validation, field: miou, title: 验证 mIoU, unit: fraction, show_step: true}
+      pixels: {source: validation, field: pixel_accuracy, title: 像素准确率, unit: fraction}
+      progress: *progress
+    my-retrieval:
+      ndcg: {source: validation, field: ndcg10, title: nDCG@10, unit: fraction}
+      latency: {source: validation, field: p95_ms, title: P95 延迟, unit: ms, precision: 4}
+      size: {source: validation, field: index_bytes, title: 索引大小, unit: B, precision: 0}
+      progress: *progress
+  experiments: {}
+defaults:
+  discover: {type: auto, title: 自动发现}
+datasets:
+  my-classification:
+    loss: &loss {type: loss, title: 训练损失}
+    accuracy: {type: validation, field: accuracy, title: 验证准确率, unit: fraction}
+    comparison:
+      type: line
+      title: 训练与验证准确率
+      unit: fraction
+      series:
+        - {source: train, field: accuracy, label: 训练}
+        - {source: val, split: val, field: accuracy, label: 验证}
+    test: {type: test, field: accuracy, title: 测试准确率, unit: fraction}
+    matrix: {type: matrix, title: 测试混淆矩阵, file: confusion_matrix.json}
+    ablation: {type: bars, title: 消融对比, file: ablation.csv, labels: [method, seed], field: accuracy, unit: fraction}
+  my-segmentation:
+    loss: *loss
+    miou: {type: validation, field: miou, title: 验证 mIoU, unit: fraction}
+    classes: {type: class_iou, title: 每类 IoU, wide: true}
+    prediction: {type: image, title: 预测与真值, file: compare_000.png}
+  my-retrieval:
+    ndcg: {type: validation, field: ndcg10, title: nDCG@10, unit: fraction}
+    latency:
+      type: line
+      title: 检索延迟
+      note: 毫秒
+      series:
+        - {source: val, split: dev, field: p50_ms, label: P50}
+        - {source: val, split: dev, field: p95_ms, label: P95}
+    throughput:
+      type: line
+      title: 吞吐量
+      series:
+        - {source: val, split: dev, field: qps, label: 每秒查询数}
+experiments: {}

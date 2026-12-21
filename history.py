@@ -1,5 +1,7 @@
 """Read-only experiment report catalogue and portable publication bundle."""
 import argparse
+import csv
+from itertools import islice
 import json
 import math
 import re
@@ -132,6 +134,34 @@ def render_doc(source, study, key, files):
     return ''.join(parts)
 
 
+def csv_preview(path, *, matrix=False):
+    """Bound the preview independently of the original download."""
+    try:
+        if path.stat().st_size > 1_000_000:
+            return '<small>文件超过 1 MB，请下载查看。</small>'
+        with path.open(encoding='utf-8-sig', newline='') as source:
+            rows = list(islice(csv.reader(source), 52))
+    except (OSError, UnicodeError, csv.Error):
+        return '<small>预览不可用，请下载原文件。</small>'
+    if not rows:
+        return ''
+    limit = len(rows) > 51 or any(len(row) > 24 for row in rows)
+    def row_html(i, row):
+        cells = []
+        for j, value in enumerate(row[:24]):
+            tag = 'th' if not i or (matrix and not j) else 'td'
+            hint = ''
+            if matrix and i and j and j < len(rows[0]):
+                label = f'真实 {row[0]} → 预测 {rows[0][j]} · {value}'
+                hint = f' title="{escape(label)}"'
+            cells.append(f'<{tag}{hint}>{escape(value[:256])}{"…" if len(value)>256 else ""}</{tag}>')
+        return '<tr>'+''.join(cells)+'</tr>'
+    table = ''.join(row_html(i, row) for i, row in enumerate(rows[:51]))
+    note = '<small>仅展示前 50 行数据、前 24 列。</small>' if limit else ''
+    return (f'<details{" open" if matrix else ""}><summary>{"混淆矩阵计数" if matrix else "预览表格"}</summary>'
+            f'{note}<div class="table-wrap archive-table" tabindex="0"><table>{table}</table></div></details>')
+
+
 def archive_content(studies, study, doc, live_study=None, runtime_links=None, snapshot=None):
     def heading_for(path):
         return snapshot.read(path, title) if snapshot else title(path)
@@ -164,15 +194,20 @@ def archive_content(studies, study, doc, live_study=None, runtime_links=None, sn
     runtime_link = (runtime_links or {}).get(study)
     live_link = f'<a href="{escape(runtime_link)}">运行监控</a>' if runtime_link else ''
     assets = {"图件": [], "结果表": [], "原始记录": []}
+    paired_tables = {k[:-len(p.suffix)]+'.csv' for k,p in files.items()
+                     if p.stem.endswith('_confusion') and p.suffix.lower() in ('.svg', '.png', '.jpg', '.jpeg')}
     for k,p in files.items():
         if not is_asset(p) or k == 'status.json':continue
         href=escape(url(study,k,True))
         link = f'<a href="{href}">{escape(k)}</a>'
         if p.suffix.lower() in ('.svg', '.png', '.jpg', '.jpeg'):
-            assets['图件'].append(f'<figure><figcaption>{link}</figcaption><img loading="lazy" src="{href}" alt="{escape(p.stem)}"></figure>')
+            table = files.get(k[:-len(p.suffix)]+'.csv') if p.stem.endswith('_confusion') else None
+            counts = csv_preview(table, matrix=True) if table else ''
+            assets['图件'].append(f'<figure><figcaption>{link}</figcaption><img loading="lazy" src="{href}" alt="{escape(p.stem)}">{counts}</figure>')
         else:
             group = '结果表' if p.suffix.lower() == '.csv' else '原始记录'
-            assets[group].append(f'<p>{link}</p>')
+            preview = csv_preview(p) if group == '结果表' and k not in paired_tables else ''
+            assets[group].append(f'<p>{link}</p>{preview}')
     groups = "".join(f'<div><h3>{name}</h3>{"".join(items)}</div>' for name, items in assets.items() if items)
     attachments = f'<section class="sheet archive-attachments"><h2>附件</h2>{groups}</section>' if groups else ''
     return f'''<div class="archive-view">

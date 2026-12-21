@@ -31,14 +31,16 @@ class Inventory:
     def __init__(self, folders, previous):
         self.folders = folders
         self.runs = {}
+        self.run_files = {}
         self.files = {}
         self.archive = {}
-        self.cache = {}
-        self.previous = previous
         self.lock = Lock()
         for folder in folders:
             self._scan(folder, folder, 0)
         self.archive = dict(sorted(self.archive.items()))
+        # A runtime-only scan must not evict the catalogue's cached evaluations.
+        # Check stamps lazily when each loader is actually requested.
+        self.cache = {key: value for key, value in previous.copy().items() if key[0] in self.files}
 
     def _scan(self, study, folder, depth):
         children = []
@@ -55,6 +57,7 @@ class Inventory:
               (depth == 3 and folder.parent.name == 'results'))
         if run:
             self.runs.setdefault(study, []).append(folder)
+            self.run_files[folder] = files
         published = (depth == 0 or (depth == 1 and folder.name.startswith('completion-'))
                      or (run and depth <= 2))
         if run or not depth or published:
@@ -66,20 +69,21 @@ class Inventory:
         for child in children:
             self._scan(study, child, depth+1)
 
-    def read(self, path, loader, default=None):
+    def read(self, path, loader, default=None, *args):
         info = self.files.get(path)
         if info is None:
             return default
         key = (path, loader)
-        stamp = (info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino)
+        stamp = (info.st_mtime_ns, info.st_size, info.st_ctime_ns, info.st_ino, args)
         with self.lock:
-            saved = self.cache.get(key) or self.previous.get(key)
+            saved = self.cache.get(key)
             if saved and saved[0] == stamp:
-                self.cache[key] = saved
                 return saved[1]
-            value = loader(path)
+            value = loader(path, *args)
             if value:
                 self.cache[key] = stamp, value
+            else:
+                self.cache.pop(key, None)
             return value
 
 
