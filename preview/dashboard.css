@@ -176,6 +176,7 @@
 @media (min-width: 901px) {
   #dashboard { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); }
   .dash-main, .dash-context { overflow: auto; scrollbar-width: thin; }
+  .dash-grid .dash-results { padding-bottom: 6px; }
   .dash-results header { min-height: 25px; }
   .dash-record {
     align-items: stretch; column-gap: 0; padding: 0; border-inline: 1px solid var(--line);

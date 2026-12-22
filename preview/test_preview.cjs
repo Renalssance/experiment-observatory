@@ -101,16 +101,28 @@ test('idle dashboard shows only the empty message even with stale or failed reco
   }
 });
 
-test('a busy date pages through the full list in five-row tiles', () => {
+test('recent and date results paginate all records and keep the current record visible on resize', () => {
   const ctx = homeContext(Object.fromEntries(Array.from({length:12}, (_,i)=>[
     'r'+i,{id:'r'+i, name:'record '+i, date:'2026-12-03', updated_at:20-i}
   ])));
-  const page = n=>vm.runInContext("dashboardDay='2026-12-03';dashboardOffset="+n+";dashboardExperiments()",ctx);
   const links = html=>Array.from(html.matchAll(/href="\/experiments\/(r\d+)"/g),m=>m[1]);
-  assert.deepEqual(links(page(0)),['r0','r1','r2','r3','r4']);
-  assert.deepEqual(links(page(5)),['r5','r6','r7','r8','r9']);
-  assert.deepEqual(links(page(10)),['r10','r11']);
-  assert.deepEqual(links(page(15)),['r10','r11']);
+  for (const day of ['', '2026-12-03']) {
+    vm.runInContext("dashboardDay='"+day+"';dashboardOffset=0;dashboardPageSize=7",ctx);
+    const first = ctx.dashboardExperiments();
+    assert.match(first,/1 \/ 2/);
+    assert.deepEqual(links(first),['r0','r1','r2','r3','r4','r5','r6']);
+    vm.runInContext("dashboardOffset=7",ctx);
+    assert.deepEqual(links(ctx.dashboardExperiments()),['r7','r8','r9','r10','r11']);
+    vm.runInContext("dashboardPageSize=4",ctx);
+    const resized = ctx.dashboardExperiments();
+    assert.match(resized,/2 \/ 3/);
+    assert.match(resized,/data-offset="8"/);
+    assert.deepEqual(links(resized),['r4','r5','r6','r7']);
+    vm.runInContext("dashboardOffset=15",ctx);
+    assert.deepEqual(links(ctx.dashboardExperiments()),['r8','r9','r10','r11']);
+    vm.runInContext("dashboardPageSize=12",ctx);
+    assert.doesNotMatch(ctx.dashboardExperiments(),/dash-pager/);
+  }
 });
 
 test('live readings resolve labels and keep unfinished progress below 100%', () => {

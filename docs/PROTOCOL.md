@@ -72,7 +72,7 @@ python validate.py --root results --studies studies --charts docs/charts.example
 }
 ```
 
-**分组**  在 `studies/research-route.json` 中登记问题。首页的研究进展按每个问题取最近一项实验，再展示最近有更新的三个问题。近期实验单独按更新时间展示五项，实验日期热力图按 `date` 统计。研究路线包含完整列表和未归类实验。
+**分组**  在 `studies/research-route.json` 中登记问题。首页的研究进展按每个问题取最近一项实验，再展示最近有更新的三个问题。近期实验排除正在运行的实验，按更新时间倒序分页。实验日期热力图按 `date` 统计，点选日期可分页查看当天的全部实验。研究路线包含完整列表和未归类实验。
 
 ```json
 {"questions":[{"id":"quality","title":"哪种方案提高了准确率？","studies":["classify-v1","classify-v2"]}]}

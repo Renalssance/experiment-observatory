@@ -5,7 +5,8 @@
 let dashboardWeeks = 0; // Fit the available space unless a fixed range was chosen.
 let dashboardDay = '';
 let dashboardOffset = 0;
-const dashboardPageSize = 5;
+const compactPageSize = 5; // Stacked layouts scroll with the page and allow multiline rows.
+let dashboardPageSize = compactPageSize;
 let dashboardSnapshot;
 
 function dashboardName(study) {
@@ -38,12 +39,14 @@ function dashboardExperiments() {
   const ordered = Object.keys(studies).sort((a,b)=>updateTime(b)-updateTime(a));
   const active = new Set(dashboardSnapshot?.running?.map(r=>r.study_id));
   const ids = dashboardDay ? ordered.filter(id=>studies[id].date===dashboardDay)
-    : ordered.filter(id=>!active.has(id)).slice(0,dashboardPageSize);
+    : ordered.filter(id=>!active.has(id));
   const pages = Math.ceil(ids.length/dashboardPageSize);
-  const start = Math.max(0,Math.min(dashboardOffset,(pages-1)*dashboardPageSize));
+  // Keep the selected offset on screen when the number of rows per page changes.
+  const page = Math.max(0,Math.min(Math.floor(dashboardOffset/dashboardPageSize),pages-1));
+  const start = page*dashboardPageSize;
   const pager = pages>1 ? `<span class="dash-pager">
     <button aria-label="上一页" data-offset="${start-dashboardPageSize}" ${start===0?'disabled':''}>${kubaiIcon('chevron-left')}</button>
-    ${start/dashboardPageSize+1} / ${pages}
+    ${page+1} / ${pages}
     <button aria-label="下一页" data-offset="${start+dashboardPageSize}" ${start+dashboardPageSize>=ids.length?'disabled':''}>${kubaiIcon('chevron-right')}</button>
   </span>` : '';
   const rows = ids.slice(start,start+dashboardPageSize).map(id=>{
@@ -377,19 +380,45 @@ function dashboardLive(data) {
   return header+(rows || '<p class="dash-empty">无正在运行的实验</p>');
 }
 
+function paintDashboardResults(results) {
+  const markup = dashboardExperiments();
+  if (results.lastMarkup === markup) return;
+  results.innerHTML = results.lastMarkup = markup;
+  renderLive();
+}
+
+function bindDashboardPagination(root,results) {
+  const main = root.querySelector('.dash-main');
+  const fit = ()=>{
+    const row = results.querySelector('a.dash-record');
+    if (!row) return;
+    let size = compactPageSize;
+    if (main.clientHeight) {
+      // Account for the live panel and table headings, even when the column is scrolled.
+      const top = row.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+      const available = main.clientHeight - top - parseFloat(getComputedStyle(results).paddingBottom);
+      size = Math.max(1,Math.floor(available / row.getBoundingClientRect().height));
+    }
+    if (size === dashboardPageSize) return;
+    dashboardPageSize = size;
+    paintDashboardResults(results);
+  };
+  const observer = new ResizeObserver(()=>{
+    if (!root.isConnected) return observer.disconnect();
+    fit();
+  });
+  observer.observe(main);
+  observer.observe(root.querySelector('#dash-live'));
+  fit();
+  return fit;
+}
+
 function paintDashboard() {
   const panel = view.querySelector('#dash-live');
   if (!panel || !dashboardSnapshot) return;
   const data = dashboardSnapshot;
   panel.classList.toggle('is-idle', !data.error && !data.running.length);
-  const results = view.querySelector('#dash-results');
-  if (!dashboardDay) {
-    const recent = dashboardExperiments();
-    if (results.lastMarkup !== recent) {
-      results.innerHTML = results.lastMarkup = recent;
-      renderLive();
-    }
-  }
+  if (!dashboardDay) paintDashboardResults(view.querySelector('#dash-results'));
   const markup = data.error ? '<h2>正在运行</h2><p class="dash-empty">暂时无法读取运行列表，请刷新重试。</p>' : dashboardLive(data);
   if (panel.lastMarkup !== markup) panel.innerHTML = panel.lastMarkup = markup;
   view.querySelector('#dash-count').textContent = data.error ? '—' : int.format(data.count);
@@ -424,13 +453,15 @@ function mountDashboard() {
   const root = view.querySelector('#dashboard');
   bindDashboardTrends(root);
   const updateCalendar = bindDashboardCalendar(root);
+  const results = root.querySelector('#dash-results');
+  paintDashboard();
+  const fit = bindDashboardPagination(root,results);
   const filter = (day, focus, offset=0)=>{
     dashboardDay = day;
     dashboardOffset = offset;
     updateCalendar();
-    const results = root.querySelector('#dash-results');
-    results.innerHTML = results.lastMarkup = dashboardExperiments();
-    renderLive();
+    paintDashboardResults(results);
+    fit();
     if (focus) (results.querySelector('button:not(:disabled)') || results.querySelector('a'))?.focus({preventScroll:window.innerWidth>900});
   };
   root.querySelector('#dash-calendar').addEventListener('change',e=>{
@@ -449,6 +480,5 @@ function mountDashboard() {
       void refreshDashboard();
     }
   });
-  paintDashboard();
   void refreshDashboard();
 }
