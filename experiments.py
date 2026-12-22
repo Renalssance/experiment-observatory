@@ -1,25 +1,20 @@
 """Join local experiment declarations, published evidence and execution IDs."""
 import csv
-import hashlib
-import json
 import logging
 import re
 from datetime import datetime
 from threading import Lock
 
 from charts import evaluation_formats, read_registry
-from history import REPORTS, STUDY, is_asset, publication_updates, url
+from history import REPORTS, STUDY, documents, is_asset, publication_updates, url
+from research import questions_for, read_route
 from inventory import InventoryReader, entries
-from recorder import atomic_json
 from store import Store, monitor_state, strict_json
 
 LOG = logging.getLogger(__name__)
 ID = re.compile(r'[a-zA-Z0-9_.-]+')
-EDITABLE = ('purpose', 'requirement', 'description', 'parents')
+LEGACY_FIELDS = ('purpose', 'requirement', 'description', 'parents')
 
-
-class RevisionConflict(ValueError):
-    pass
 
 
 def read_object(path):
@@ -119,11 +114,27 @@ def summarize_study(study, runs):
             study['date_only'] = True
         except (TypeError, ValueError):
             pass
-    if study.get('metric') not in (None, '') or study.get('comparison') or study.get('primary_run'):
-        return
-    # Prefer validation. Keep one identified observation, never average unrelated runs.
+    # One traceable observation per split and field for cross-study inspection.
     runs.sort(key=lambda r: (r['updated_at'] if type(r['updated_at']) in (int, float) else 0,
                              r['_modified'], r['id']), reverse=True)
+    observations = {}
+    for run in runs:
+        config = run.get('config') if isinstance(run.get('config'), dict) else {}
+        budget = run.get('budget', study.get('budget'))
+        if budget is None:
+            budget = ' / '.join(f'{config[k]} {k}' for k in ('epochs', 'steps', 'iters')
+                                if type(config.get(k)) in (int, float)) or None
+        for split, step_key in (('validation', 'evaluation_step'), ('test', 'test_step')):
+            for field, value in scalars(run.get(split)).items():
+                observations.setdefault((split, field), dict(
+                    field=field, split=split, value=value, run=run['id'], state=run['state'],
+                    step=run.get(step_key), dataset=run.get('dataset') or config.get('dataset') or study.get('dataset'),
+                    budget=budget, statistic=run.get('statistic', study.get('statistic')),
+                    samples=run.get('samples', study.get('samples')),
+                    format=run.get('metric_formats', {}).get(split, {}).get(field)))
+    study['observations'] = list(observations.values())
+    if study.get('metric') not in (None, '') or study.get('comparison') or study.get('primary_run'):
+        return
     for split, label in (('validation', '验证'), ('test', '测试')):
         for run in runs:
             values = scalars(run.get(split))
@@ -191,6 +202,7 @@ class Experiments:
                           status=state.get('phase') or state.get('status') or record.get('status') or ('COMPLETED' if record.get('completed') else 'UNCONFIRMED'),
                           report=publication.get('report') or (record.get('report') if record.get('report') in files else ''),
                           updated_at=publication.get('updated_at'),
+                          archive_updated_at=publication.get('updated_at'),
                           completed_at=publication.get('completed_at'),
                           attachments=[dict(name=name, url=url(key, name, True)) for name, path in files.items()
                                        if is_asset(path) and name != 'status.json'])
@@ -201,13 +213,13 @@ class Experiments:
                     record['completed_at'] = datetime.fromisoformat(record['completed']+'T00:00:00+08:00').timestamp()
                 except ValueError:
                     pass
+            record['documents'] = documents(files)
             record['archive_available'] = key in archived
-            record['editable'] = bool(manifest)
-            if record['editable']:
+            # Existing local overrides remain readable for older projects.
+            record['editable'] = False
+            if manifest:
                 edits = snapshot.read(path/'observatory-edit.json', read_object, {})
-                record.update({field: edits[field] for field in EDITABLE if field in edits})
-                fingerprint = json.dumps([manifest, edits], sort_keys=True, ensure_ascii=False).encode()
-                record['revision'] = hashlib.sha256(fingerprint).hexdigest()
+                record.update({field: edits[field] for field in LEGACY_FIELDS if field in edits})
             studies[key] = record
         if aggregate:
             by_study = {}
@@ -219,18 +231,8 @@ class Experiments:
                     summarize_study(studies[key], runs)
         for record in studies.values():
             record['parents'] = [p for p in record['parents'] if isinstance(p, str) and p in studies]
-        route = next((read_object(root/'research-route.json') for root in self.roots
-                      if (root/'research-route.json').is_file()), {})
-        questions = []
-        routes = route.get('questions')
-        for question in routes if isinstance(routes, list) else []:
-            if not isinstance(question, dict) or not isinstance(question.get('id'), str):
-                continue
-            assigned = question.get('studies')
-            members = [key for key, study in studies.items() if (isinstance(assigned, list) and key in assigned)
-                       or (isinstance(study.get('question_ids'), list) and question['id'] in study['question_ids'])]
-            questions.append(dict(id=question['id'], title=question.get('title') or question['id'], studies=members))
-        return dict(studies=studies, questions=questions, aliases=route.get('aliases', {}),
+        route = read_route(self.roots)
+        return dict(studies=studies, questions=questions_for(route, studies), aliases=route.get('aliases', {}),
                     live_study=self.live.directory.name if self.live else None)
 
     def run_entries(self, study=None, snapshot=None, *, evaluations=False):
@@ -373,36 +375,3 @@ class Experiments:
                     LOG.warning('无法读取续训曲线 %s', path.parent.name)
         return [dict(budget=k, group=group, seed=seed, points=sorted(points.values()))
                 for (k, group, seed), points in sorted(records.items())]
-
-    def edit(self, key, body):
-        with self.lock:
-            data = self.index(self.scan(fresh=True), aggregate=False)
-            record = data['studies'].get(key)
-            if not record or not record['editable']:
-                raise KeyError(key)
-            if body.get('revision') != record['revision']:
-                raise RevisionConflict('实验档案已更新，请重新打开后保存')
-            changes = {field: body[field] for field in EDITABLE if field in body}
-            if not changes:
-                raise ValueError('没有可保存的字段')
-            for field in changes.keys() - {'parents'}:
-                if not isinstance(changes[field], str) or len(changes[field]) > 10000:
-                    raise ValueError('文本字段格式无效')
-            if 'parents' in changes:
-                parents = changes['parents']
-                known = data['studies']
-                if not isinstance(parents, list) or not all(isinstance(p, str) and p in known for p in parents):
-                    raise ValueError('上游实验不存在')
-                pending, visited = list(parents), set()
-                while pending:
-                    parent = pending.pop()
-                    if parent == key:
-                        raise ValueError('实验血缘不能形成环')
-                    if parent not in visited:
-                        visited.add(parent)
-                        pending.extend(known[parent]['parents'])
-                changes['parents'] = list(dict.fromkeys(parents))
-            folder = next(path for path in reversed(list(self.directories())) if path.name == key)
-            path = folder/'observatory-edit.json'
-            atomic_json(path, {**read_object(path), **changes})
-            return self.index(self.scan(fresh=True))['studies'][key]

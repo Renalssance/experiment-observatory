@@ -1,10 +1,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { lineIconMarkup } from 'kubai-icons/runtime';
 
-
 // Embed only the icons used by the static observatory so it can run offline.
-const names = ['network', 'square-activity', 'clock', 'list', 'archive', 'plus',
-  'minus', 'arrow-right', 'arrow-up-right', 'arrow-down', 'chevron-right'];
+const names = [
+  'layout-grid', 'network', 'list', 'square-activity', 'panel-left-close',
+  'panel-left-open', 'rotate-cw', 'calendar', 'search', 'chevron-left',
+  'chevron-right', 'chevron-down', 'arrow-left', 'arrow-right', 'arrow-up-right',
+  'arrow-left-right', 'plus', 'minus', 'route', 'more-horizontal',
+  'check', 'monitor', 'server', 'locate', 'copy',
+  'table-of-contents', 'download', 'external-link', 'maximize', 'minimize',
+  'x',
+];
 const symbols = [];
 const effects = {};
 for (const name of names) {

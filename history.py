@@ -5,16 +5,22 @@ from itertools import islice
 import json
 import math
 import re
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from urllib.parse import quote, urlencode
 from zipfile import ZIP_DEFLATED, ZipFile
 
-REPORTS = ('REPORT.md', 'ANALYSIS.md', 'RESULTS.md')
-DOCS = REPORTS + ('SPEC.md', 'STATUS.md', 'README.md', 'EXPERIMENT_TRACKER.md')
+HTML = {'.html', '.htm'}
+REPORTS = ('REPORT.html', 'REPORT.htm', 'index.html', 'index.htm', 'REPORT.md',
+           'ANALYSIS.html', 'ANALYSIS.md', 'RESULTS.html', 'RESULTS.md')
+DOCS = REPORTS + ('COMPARISON.html', 'ABLATION.html', 'SPEC.md', 'STATUS.md', 'README.md', 'EXPERIMENT_TRACKER.md')
 DOC_LABELS = {'REPORT.md': '实验报告', 'SPEC.md': '实验方案', 'STATUS.md': '运行记录',
               'README.md': '实验说明', 'EXPERIMENT_TRACKER.md': '实验跟踪'}
-ASSETS = {'.csv', '.png', '.jpg', '.jpeg', '.svg', '.npy'}
+DOC_LABELS.update({'REPORT.html': '交互报告', 'REPORT.htm': '交互报告', 'ANALYSIS.html':'深入分析',
+                   'COMPARISON.html':'对比分析', 'ABLATION.html':'消融分析', 'RESULTS.html':'实验结果'})
+IMAGES = {'.png', '.jpg', '.jpeg', '.svg', '.gif', '.webp', '.avif'}
+WEB_FILES = IMAGES | {'.css', '.js', '.woff', '.woff2'}
+ASSETS = IMAGES | {'.csv', '.npy'}
 LOG_FILES = {'status.json','train.jsonl','val.jsonl','selected.json','test.json','test-regions.json','test-regions.jsonl','SHA256_inventory.json'}
 STUDY = re.compile(r'[a-z0-9-]+-(\d{8})(?:-r\d+)?$')
 def is_asset(path):
@@ -22,29 +28,11 @@ def is_asset(path):
 
 
 def catalog(*roots):
-    studies = {}
-    for root in roots:
-        if not root.is_dir():
-            continue
-        for study in root.iterdir():
-            if not ((study/'experiment.json').is_file() or STUDY.fullmatch(study.name)) or not study.is_dir() or study.is_symlink():
-                continue
-            files = studies.setdefault(study.name, {})
-            folders = [study, *sorted(study.glob('completion-*'))]
-            folders += [path for pattern in ('*/run.json', 'runs/*/run.json', 'results/*/run.json')
-                        for path in study.glob(pattern) if path.is_file()]
-            folders = [path.parent if path.name == 'run.json' else path for path in folders]
-            for folder in dict.fromkeys(folders):
-                if not folder.is_dir() or folder.is_symlink():
-                    continue
-                try:
-                    for path in folder.iterdir():
-                        if ((path.suffix.lower() == '.md' or is_asset(path)) and path.is_file()
-                                and not path.is_symlink() and path.resolve().is_relative_to(study.resolve())):
-                            files[path.relative_to(study).as_posix()] = path
-                except OSError:
-                    continue
-    return {n:f for n,f in sorted(studies.items()) if f}
+    # Use exactly the same publication boundary for ZIP export and the live reader.
+    from inventory import Inventory, entries
+    folders = [root/name for root in roots for name, info in entries(root)
+               if info is None and (STUDY.fullmatch(name) or (root/name/'experiment.json').is_file())]
+    return Inventory(folders, {}).archive
 
 
 def url(study, doc='', asset=False):
@@ -54,17 +42,18 @@ def url(study, doc='', asset=False):
 
 
 def documents(files):
-    return sorted((k for k in files if Path(k).suffix.lower() == '.md'),
-                  key=lambda k:(DOCS.index(Path(k).name) if Path(k).name in DOCS else len(DOCS),k))
+    return sorted((k for k in files if Path(k).suffix.lower() in HTML | {'.md'}),
+                  key=lambda k:(DOCS.index(Path(k).name) if Path(k).name in DOCS else len(DOCS),
+                                k.count('/'), k))
 
 
 def publication_updates(studies, snapshot=None):
     updates = {}
     for study, files in studies.items():
-        reports = [key for key in documents(files) if files[key].name in REPORTS]
+        reports = [key for key in documents(files) if files[key].name in REPORTS or files[key].suffix.lower() in HTML]
         timestamps = []
         for path in files.values():
-            if path.name in REPORTS or (is_asset(path) and path.name != 'status.json'):
+            if path.name in REPORTS or path.suffix.lower() in HTML or (is_asset(path) and path.name != 'status.json'):
                 try:
                     timestamps.append((snapshot.files[path] if snapshot else path.stat()).st_mtime)
                 except OSError:
@@ -88,6 +77,10 @@ def publication_updates(studies, snapshot=None):
 
 
 def title(path):
+    if path.suffix.lower() in HTML:
+        with path.open(encoding='utf-8-sig', errors='replace') as f:
+            match = re.search(r'<title(?:\s[^>]*)?>(.*?)</title\s*>', f.read(65536), re.I | re.S)
+        return unescape(match[1].strip())[:160] if match else path.stem
     with path.open(encoding='utf-8-sig',errors='replace') as f:
         for line in f:
             if line.startswith('# '):
@@ -158,11 +151,21 @@ def csv_preview(path, *, matrix=False):
         return '<tr>'+''.join(cells)+'</tr>'
     table = ''.join(row_html(i, row) for i, row in enumerate(rows[:51]))
     note = '<small>仅展示前 50 行数据、前 24 列。</small>' if limit else ''
-    return (f'<details{" open" if matrix else ""}><summary>{"混淆矩阵计数" if matrix else "预览表格"}</summary>'
+    return (f'<details><summary><svg class="kubai-icon" aria-hidden="true"><use href="#kubai-chevron-right"/></svg>{"混淆矩阵计数" if matrix else "预览表格"}</summary>'
             f'{note}<div class="table-wrap archive-table" tabindex="0"><table>{table}</table></div></details>')
 
 
-def archive_content(studies, study, doc, live_study=None, runtime_links=None, snapshot=None):
+def attachment_link(key, href, *, image=False):
+    folder, _, name = key.rpartition('/')
+    source = f'<small>{escape(folder)}</small>' if folder else ''
+    kind = escape(Path(name).suffix[1:].upper())
+    badge = '' if image else f'<span class="file-kind" aria-hidden="true">{kind}</span>'
+    return (f'<a class="file-link" href="{href}" title="{escape(key)}" aria-label="{escape(key)}">'
+            f'{badge}<span class="file-name"><strong>{escape(name)}</strong>{source}</span>'
+            '<svg class="kubai-icon" aria-hidden="true"><use href="#kubai-arrow-up-right"/></svg></a>')
+
+
+def archive_content(studies, study, doc, live_study=None, snapshot=None):
     def heading_for(path):
         return snapshot.read(path, title) if snapshot else title(path)
     if not study:study=next(iter(studies),'')
@@ -171,12 +174,6 @@ def archive_content(studies, study, doc, live_study=None, runtime_links=None, sn
     docs=documents(files)
     if not doc:doc=next(iter(docs),'')
     if doc and doc not in docs:raise ValueError('Unknown report')
-    links=[]
-    for name,items in studies.items():
-        published=documents(items)
-        heading=heading_for(items[published[0]]) if published else name
-        current = ' aria-current="page"' if name == study else ''
-        links.append(f'<a class="archive-study" href="{escape(url(name))}"{current}><strong>{escape(heading)}</strong><small>{escape(name)}</small></a>')
     state=''
     if 'status.json' in files and study != live_study:
         try:
@@ -187,41 +184,50 @@ def archive_content(studies, study, doc, live_study=None, runtime_links=None, sn
     for key in docs:
         name = heading_for(files[key])
         label = DOC_LABELS.get(key, name)
+        if key == 'REPORT.md' and any(Path(k).suffix.lower() in HTML for k in docs):
+            label = 'Markdown'
         current = ' aria-current="page"' if key == doc else ''
         tabs.append(f'<a href="{escape(url(study, key))}" title="{escape(name)}"{current}>{escape(label)}</a>')
     doc_nav = f'<nav class="archive-docs" aria-label="实验文档">{"".join(tabs)}</nav>' if tabs else ''
-    body=render_doc(files[doc].read_text(encoding='utf-8-sig',errors='replace'),study,doc,files) if doc else '<p>尚未发布实验报告。</p>'
-    runtime_link = (runtime_links or {}).get(study)
-    live_link = f'<a href="{escape(runtime_link)}">运行监控</a>' if runtime_link else ''
+    interactive = doc and files[doc].suffix.lower() in HTML
+    body = ''
+    if interactive:
+        src = '/report/'+quote(study,safe='')+'/'+quote(doc)
+        body = (f'<iframe class="report-frame" title="{escape(heading_for(files[doc]))}" '
+                f'data-src="{escape(src)}" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>')
+    elif doc:
+        body = render_doc(files[doc].read_text(encoding='utf-8-sig',errors='replace'),study,doc,files)
     assets = {"图件": [], "结果表": [], "原始记录": []}
     paired_tables = {k[:-len(p.suffix)]+'.csv' for k,p in files.items()
-                     if p.stem.endswith('_confusion') and p.suffix.lower() in ('.svg', '.png', '.jpg', '.jpeg')}
+                     if p.stem.endswith('_confusion') and p.suffix.lower() in IMAGES}
     for k,p in files.items():
         if not is_asset(p) or k == 'status.json':continue
         href=escape(url(study,k,True))
-        link = f'<a href="{href}">{escape(k)}</a>'
-        if p.suffix.lower() in ('.svg', '.png', '.jpg', '.jpeg'):
+        image = p.suffix.lower() in IMAGES
+        link = attachment_link(k, href, image=image)
+        if image:
             table = files.get(k[:-len(p.suffix)]+'.csv') if p.stem.endswith('_confusion') else None
             counts = csv_preview(table, matrix=True) if table else ''
-            assets['图件'].append(f'<figure><figcaption>{link}</figcaption><img loading="lazy" src="{href}" alt="{escape(p.stem)}">{counts}</figure>')
+            assets['图件'].append(
+                f'<figure class="file-card"><button class="file-zoom" type="button" aria-label="放大 {escape(k)}">'
+                f'<img loading="lazy" src="{href}" alt="{escape(k)}"></button>'
+                f'<figcaption>{link}</figcaption>{counts}</figure>')
         else:
             group = '结果表' if p.suffix.lower() == '.csv' else '原始记录'
             preview = csv_preview(p) if group == '结果表' and k not in paired_tables else ''
-            assets[group].append(f'<p>{link}</p>{preview}')
-    groups = "".join(f'<div><h3>{name}</h3>{"".join(items)}</div>' for name, items in assets.items() if items)
+            assets[group].append(f'<div class="file-card">{link}{preview}</div>')
+    groups = ''.join(f'<div><h3>{name} <span>{len(items)}</span></h3>'
+                     f'<div class="file-grid">{"".join(items)}</div></div>'
+                     for name, items in assets.items() if items)
     attachments = f'<section class="sheet archive-attachments"><h2>附件</h2>{groups}</section>' if groups else ''
     return f'''<div class="archive-view">
   <header class="section-head workspace-heading"><h1 class="page-title">实验档案</h1></header>
   <div class="workspace-split">
-    <aside class="sheet workspace-index archive-index">
-      <div class="workspace-index-head"><h2>实验</h2><span class="muted">{len(studies)} 项</span></div>
-      <nav aria-label="实验列表">{''.join(links)}</nav>
-    </aside>
-    <div class="archive-reading">
+    <div class="archive-reading" data-study="{escape(study)}" data-doc="{escape(doc)}">
       <article class="sheet archive-report">
-        <div class="archive-meta"><span class="mono">{escape(study)}</span>{f'<span>{escape(state)}</span>' if state else ''}{live_link}</div>
+        <div class="archive-meta"><span class="mono">{escape(study)}</span>{f'<span>{escape(state)}</span>' if state else ''}</div>
         {doc_nav}
-        <div class="archive-prose">{body}</div>
+        {body if interactive else f'<div class="archive-prose">{body}</div>' if body else ''}
       </article>
       {attachments}
     </div>

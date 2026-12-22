@@ -4,7 +4,7 @@ import stat
 from concurrent.futures import Future
 from threading import Lock
 
-from history import is_asset
+from history import HTML, WEB_FILES, is_asset
 
 
 def entries(folder):
@@ -60,14 +60,29 @@ class Inventory:
             self.run_files[folder] = files
         published = (depth == 0 or (depth == 1 and folder.name.startswith('completion-'))
                      or (run and depth <= 2))
+        html = published and any((folder/name).suffix.lower() in HTML for name in files)
         if run or not depth or published:
             for name, info in files.items():
                 path = folder/name
                 self.files[path] = info
-                if published and (path.suffix.lower() == '.md' or is_asset(path)):
+                if published and (path.suffix.lower() in HTML | {'.md'} or is_asset(path)
+                                  or (html and path.suffix.lower() in WEB_FILES)):
                     self.archive.setdefault(study.name, {})[path.relative_to(study).as_posix()] = path
+        if html:
+            for name, info in entries(folder):
+                if info is None and (name in ('assets','images','figures','css','js') or name.endswith('_files')):
+                    self._resources(study, folder/name)
         for child in children:
             self._scan(study, child, depth+1)
+
+    def _resources(self, study, folder):
+        for name, info in entries(folder):
+            path = folder/name
+            if info is None:
+                self._resources(study, path)
+            elif path.suffix.lower() in WEB_FILES | HTML | {'.csv'}:
+                self.files[path] = info
+                self.archive[study.name][path.relative_to(study).as_posix()] = path
 
     def read(self, path, loader, default=None, *args):
         info = self.files.get(path)

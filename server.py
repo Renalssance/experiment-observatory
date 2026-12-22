@@ -1,5 +1,6 @@
 """Run the local experiment observatory on loopback port 8790."""
 import argparse
+import base64
 import errno
 import os
 import signal
@@ -15,16 +16,17 @@ import logging
 import mimetypes
 from pathlib import Path
 import re
+import secrets
 from string import Template
 from threading import Event, Thread
 from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 
 from store import Store
 from charts import attach_charts
-from history import archive_content, is_asset, publication_updates, url as archive_url
+from history import HTML, WEB_FILES, archive_content, is_asset, publication_updates, url as archive_url
 from live import LiveExperiment
 from runtime import RuntimeRecords
-from experiments import Experiments, RevisionConflict
+from experiments import Experiments
 
 
 MONITOR_DIR = Path(__file__).parent
@@ -33,6 +35,8 @@ LOG = logging.getLogger(__name__)
 
 class ObservatoryServer(ThreadingHTTPServer):
     allow_reuse_address = os.name != 'nt'
+    # Leave room for the logo and page assets while a previous view is still loading.
+    request_queue_size = 32
 
     def server_bind(self):
         if os.name == 'nt':
@@ -56,13 +60,22 @@ def demo_directory(resources):
 
 
 STATIC_FILES = {
+    '/logo.svg': 'preview/logo.svg',
+    '/logo-still.svg': 'preview/logo-still.svg',
+    '/reader.js': 'preview/reader.js',
+    '/reader.css': 'preview/reader.css',
+    '/report-frame.js': 'preview/report-frame.js',
+    '/dashboard.js': 'preview/dashboard.js',
+    '/dashboard.css': 'preview/dashboard.css',
+    '/research.js': 'preview/research.js',
+    '/research.css': 'preview/research.css',
     '/preview.css': 'preview/preview.css',
     '/campaign.js': 'preview/campaign.js',
     '/preview.js': 'preview/preview.js',
     '/style.css': 'static/style.css',
     '/app.js': 'static/app.js',
 }
-PAGE_ROUTE = re.compile(r'/(?:lineage|recent|roadmap|runs(?:/[^/]+)?|history(?:/[^/]+)?'
+PAGE_ROUTE = re.compile(r'/(?:lineage|roadmap|runs(?:/[^/]+)?|history(?:/[^/]+)?'
                         r'|experiments/[^/]+(?:/(?:summary|results|records|ancestry|runs|progress|curves))?|questions/[^/]+)?/?')
 
 
@@ -84,6 +97,18 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                 if route == '/favicon.ico':
                     self.respond_headers('image/x-icon', 0, 204)
                     return
+                if route.startswith('/report/'):
+                    _, _, study, rel = route.split('/', 3)
+                    path = experiments.scan().archive.get(study, {}).get(rel)
+                    if not path or path.suffix.lower() not in HTML | WEB_FILES:
+                        raise KeyError(rel)
+                    if path.suffix.lower() in WEB_FILES:
+                        return self.file(path)
+                    if parse_qs(request.query).get('download') == ['1']:
+                        body = path.read_bytes()
+                        self.respond_headers('application/octet-stream', len(body), download=path.name)
+                        return self.wfile.write(body)
+                    return self.report(study, path)
                 if route in ('/api/history', '/history/file'):
                     snapshot = experiments.scan()
                     studies = snapshot.archive
@@ -97,10 +122,14 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                         return self.file(path)
                     index = experiments.index(snapshot, aggregate=False)
                     main = archive_content(studies, study, doc, live_study=live.directory.name if live else None,
-                                           runtime_links=runtime.archive_links(snapshot, index), snapshot=snapshot)
+                                           snapshot=snapshot)
                     return self.json({'html': main,
                                       'dates': {k: v['date'] for k, v in index['studies'].items()},
-                                      'names': {k: {'name': v['name']} for k, v in index['studies'].items()}})
+                                      'names': {k: {'name': v['name'], 'documents': len(v['documents']),
+                                                    'questions': [q['id']+' '+q['title'] for q in index['questions']
+                                                                  if k in q['studies']],
+                                                    'attachments': len(v['attachments'])}
+                                                for k, v in index['studies'].items()}})
                 if route == '/legacy':
                     query = parse_qs(request.query)
                     run = query.get('run', [''])[0]
@@ -112,18 +141,20 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                     query = parse_qs(request.query)
                     study = query.get('study', [''])[0]
                     if study:
-                        return self.redirect(archive_url(study, query.get('doc', [''])[0]))
+                        params = {k: query[k][0] for k in ('doc', 'section', 'reader') if k in query}
+                        return self.redirect(archive_url(study) + ('?' + urlencode(params) if params else ''))
+                if route in ('/recent', '/recent/'):
+                    return self.redirect('/')
                 if PAGE_ROUTE.fullmatch(route):
                     return self.html(workspace(demo))
                 if route == '/api/health':
                     index = 'ok'
                     try:
-                        with runtime.lock:
-                            runtime._deleted()
+                        runtime._deleted()
                     except (OSError, ValueError):
                         index = 'degraded'
-                    return self.json({'ok': True, 'demo': demo, 'read_only': False, 'experiment_data_read_only': True,
-                                      'runtime_index': index, 'experiment_metadata_editable': True,
+                    return self.json({'ok': True, 'demo': demo, 'read_only': True, 'experiment_data_read_only': True,
+                                      'runtime_index': index, 'experiment_metadata_editable': False,
                                       'remote': {key: live.snapshot.get(key) for key in ('connected', 'synced_at', 'sync_error')} if live else None})
                 if route == '/api/experiments':
                     return self.json(experiments.index())
@@ -193,40 +224,10 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                 LOG.exception('观测台读取失败')
                 return self.error(503, 'unavailable', '暂时无法读取数据')
 
-        def do_PUT(self):
-            parts = unquote(urlsplit(self.path).path).split('/')
-            visibility = len(parts) == 5 and parts[1:3] == ['api', 'runtime'] and parts[4] == 'visibility'
-            edit = len(parts) == 4 and parts[1:3] == ['api', 'experiments']
-            if not visibility and not edit:
-                return self.error(404, 'not_found', '没有找到对应记录')
-            port = self.server.server_port
-            host = self.headers.get('Host')
-            if host not in (f'127.0.0.1:{port}', f'localhost:{port}') or self.headers.get('Origin') != f'http://{host}':
-                return self.error(403, 'forbidden', '此操作需要从本机观测台发起')
-            try:
-                length = int(self.headers.get('Content-Length', '0'))
-                if not 0 < length <= (128 if visibility else 65536) or self.headers.get_content_type() != 'application/json':
-                    raise ValueError
-                data = json.loads(self.rfile.read(length))
-                if not isinstance(data, dict) or (visibility and type(data.get('visible')) is not bool):
-                    raise ValueError
-            except ValueError:
-                return self.error(400, 'invalid_request', '请求格式有误')
-            try:
-                if edit:
-                    return self.json(experiments.edit(parts[3], data))
-                runtime.set_visible(parts[3], data['visible'])
-            except KeyError:
-                return self.error(404, 'not_found', '没有找到可编辑或操作的记录')
-            except RevisionConflict as exc:
-                return self.error(409, 'revision_conflict', str(exc))
-            except ValueError as exc:
-                if visibility:
-                    return self.error(503, 'invalid_runtime_index', '隐藏记录索引无法读取')
-                return self.error(400, 'invalid_edit', str(exc))
-            except OSError:
-                return self.error(503, 'save_failed', '暂时无法保存')
-            return self.json({'ok': True})
+        def reject_write(self):
+            self.error(405, 'read_only', '观测台仅供查看，请在本地项目中维护数据')
+
+        do_PUT = do_POST = do_PATCH = do_DELETE = reject_write
 
         def error(self, status, code, message):
             if urlsplit(self.path).path.startswith('/api/'):
@@ -241,7 +242,26 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
             self.send_header('Content-Length', '0')
             self.end_headers()
 
-        def respond_headers(self, content_type, length, status=200, *, download=None):
+        def report(self, study, path):
+            # Only our bootstrap can execute on load. The report itself starts as inert data.
+            host = self.headers.get('Host')
+            if host not in (f'localhost:{self.server.server_port}', f'127.0.0.1:{self.server.server_port}'):
+                return self.error(403, 'forbidden', '请通过本机观测台阅读报告')
+            resources = f'http://{host}/report/{quote(study, safe="")}/'
+            nonce = secrets.token_urlsafe(24)
+            policy = (f"default-src 'none'; sandbox allow-scripts; script-src 'nonce-{nonce}'; "
+                      f"style-src 'unsafe-inline' {resources}; img-src data: {resources}; font-src data: {resources}; "
+                      "connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; "
+                      "frame-src 'none'; frame-ancestors 'self'")
+            source = base64.b64encode(path.read_bytes()).decode('ascii')
+            body = (f'<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+                    f'<meta name="referrer" content="no-referrer"></head><body>'
+                    f'<template>{source}</template><script nonce="{nonce}" src="/report-frame.js"></script>'
+                    f'</body></html>').encode()
+            self.respond_headers('text/html; charset=utf-8', len(body), policy=policy)
+            self.wfile.write(body)
+
+        def respond_headers(self, content_type, length, status=200, *, download=None, policy=None):
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(length))
@@ -249,7 +269,7 @@ def make_handler(store, studies_root=None, *, live=None, demo=False):
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(download, safe=''))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
-            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
+            self.send_header('Content-Security-Policy', policy or "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'")
             self.end_headers()
 
         def json(self, value, status=200):

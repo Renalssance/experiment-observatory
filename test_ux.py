@@ -9,7 +9,8 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from unittest.mock import patch
 
 import demo
@@ -50,7 +51,142 @@ class Walkthrough(unittest.TestCase):
         with urlopen(self.base+route, timeout=5) as response:
             return json.load(response)
 
-    def test_minimal_study_and_recent_use_real_evaluations(self):
+    def test_overview_is_home_and_supersedes_recent_page(self):
+        self.start()
+        for route in ('/', '/recent', '/recent/'):
+            with urlopen(self.base + route, timeout=5) as response:
+                self.assertEqual(response.url, self.base + '/')
+                html = response.read().decode()
+                self.assertIn('data-nav="home"', html)
+                self.assertIn('id="sidebar-toggle"', html)
+                self.assertNotIn('data-nav="recent"', html)
+                self.assertIn('/dashboard.js', html)
+        for route in ('/dashboard.js', '/dashboard.css', '/lineage'):
+            with urlopen(self.base + route, timeout=5) as response:
+                self.assertEqual(response.status, 200)
+
+    def test_question_membership_comes_from_the_project(self):
+        route = self.studies/'research-route.json'
+        self.write(route, dict(aliases={'old':'alpha'}, questions=[dict(id='Q1', studies=['offline'], extra=9)]))
+        self.write(self.study/'experiment.json', dict(question_ids=['Q1']))
+        (self.study/'REPORT.md').write_text('# Title')
+        self.write(self.run/'status.json', dict(status='COMPLETED', validation={'acc': 0}, selected_step=5))
+        self.start()
+        data = self.get('/api/experiments')
+        self.assertEqual(data['questions'][0]['studies'], ['alpha'])
+        self.assertEqual(data['studies']['alpha']['documents'], ['REPORT.md'])
+        self.assertEqual(data['studies']['alpha']['observations'][0]['value'], 0)
+
+        self.assertEqual(data['aliases'], {'old':'alpha'})
+        self.assertNotIn('route_revision', data)
+        self.write(route, dict(questions=[dict(id='Q1', exclude_studies=['alpha']),
+                                          dict(id='Q2', studies=['alpha'])]))
+        self.assertEqual([q['studies'] for q in self.get('/api/experiments')['questions']], [[], ['alpha']])
+
+    def test_monitor_rejects_all_browser_writes_and_preserves_local_files(self):
+        self.write(self.studies/'research-route.json', dict(questions=[dict(id='Q1', studies=['alpha'])]))
+        self.write(self.study/'observatory-edit.json', dict(purpose='Preserve original context'))
+        self.write(self.results/'observatory-deleted-runs.json', [])
+        def snapshot():
+            return {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        before = snapshot()
+        self.start()
+        health = self.get('/api/health')
+        self.assertTrue(health['read_only'])
+        self.assertFalse(health['experiment_metadata_editable'])
+        study = self.get('/api/experiments')['studies']['alpha']
+        self.assertFalse(study['editable'])
+        self.assertEqual(study['purpose'], 'Preserve original context')
+        for endpoint in ('/api/questions/Q1', '/api/questions/new', '/api/experiments/alpha',
+                         '/api/runtime/first/visibility'):
+            for method in ('PUT', 'POST', 'PATCH', 'DELETE'):
+                req = Request(self.base+endpoint, method=method, headers={'Content-Type':'application/json',
+                              'Origin':self.base}, data=b'{"visible":false,"studies":[],"parents":[]}')
+                with self.assertRaises(HTTPError) as error:
+                    urlopen(req)
+                self.assertEqual(error.exception.code, 405)
+                self.assertEqual(json.load(error.exception)['error']['code'], 'read_only')
+        self.assertEqual(before, snapshot())
+
+    def test_live_refresh_keeps_the_snapshot_in_memory(self):
+        from live import LiveExperiment
+        self.write(self.study/'live.json', dict(status={}, curves={}, running=True))
+        live = LiveExperiment(self.study)
+        live.refresh()
+        self.assertTrue(live.snapshot['connected'])
+        self.assertFalse(live.cache.exists())
+
+    def test_archive_reader_contains_only_the_requested_study(self):
+        (self.study/'REPORT.md').write_text('# Alpha')
+        other = self.studies/'beta'
+        self.write(other/'experiment.json', {'id': 'beta'})
+        (other/'REPORT.md').write_text('# Unrelated')
+        self.write(self.studies/'empty'/'experiment.json', {'id': 'empty'})
+        self.start()
+        html = self.get('/api/history?study=alpha')['html']
+        self.assertIn('data-study="alpha" data-doc="REPORT.md"', html)
+        self.assertIn('Alpha', html)
+        self.assertNotIn('archive-index', html)
+        self.assertNotIn('archive-study', html)
+        self.assertNotIn('Unrelated', html)
+        for target in ('empty', 'missing', 'alpha&doc=missing.md'):
+            with self.subTest(target=target):
+                with self.assertRaises(HTTPError) as error:
+                    self.get('/api/history?study='+target)
+                self.assertEqual(error.exception.code, 404)
+
+    def test_html_reader_isolated_and_catalogued_with_local_resources(self):
+        from history import catalog
+        source = '<title>Demo &amp; test</title><script>window.secret=true</script><h2 id="x">X</h2>'
+        (self.study/'REPORT.html').write_text(source, encoding='utf8')
+        (self.study/'REPORT.md').write_text('# Plain')
+        assets = self.study/'assets'/'charts'
+        assets.mkdir(parents=True)
+        for file in ('line.js', 'line.css', 'line.png', 'private.txt'):
+            (assets/file).write_text('content')
+        self.assertEqual(catalog(self.studies), self.ex.scan().archive)
+        self.start()
+        s = self.get('/api/experiments')['studies']['alpha']
+        self.assertEqual(s['report'], 'REPORT.html')
+        self.assertEqual(s['documents'], ['REPORT.html','REPORT.md'])
+        self.assertEqual([a['name'] for a in s['attachments']], ['assets/charts/line.png'])
+        listing = self.get('/api/history?study=alpha')['html']
+        self.assertNotIn('window.secret', listing)
+        self.assertIn('Demo &amp; test', listing)
+        self.assertIn('REPORT.md', listing)
+        self.assertIn('Plain', self.get('/api/history?study=alpha&doc=REPORT.md')['html'])
+        with urlopen(self.base+'/report/alpha/REPORT.html') as response:
+            policy = response.headers['Content-Security-Policy']
+            self.assertIn('sandbox allow-scripts', policy)
+            self.assertNotIn('allow-same-origin', policy)
+            self.assertIn("connect-src 'none'", policy)
+            self.assertNotIn(b'window.secret', response.read())
+        with urlopen(self.base+'/report/alpha/REPORT.html?download=1') as response:
+            self.assertTrue(response.headers['Content-Disposition'].startswith('attachment'))
+            self.assertEqual(response.read().decode(), source)
+        for ext in ('css', 'js', 'png'):
+            with urlopen(self.base+'/report/alpha/assets/charts/line.'+ext) as response:
+                self.assertEqual(response.read(), b'content')
+        for path in ('experiment.json','assets/charts/private.txt','..%2Fresearch-route.json','%2Fetc%2Fpasswd'):
+            with self.assertRaises(HTTPError):
+                urlopen(self.base+'/report/alpha/'+path)
+
+    def test_report_citation_is_read_from_local_question(self):
+        (self.study/'REPORT.html').write_text('<h2 id="results">Results</h2>')
+        ref = dict(study='alpha', file='REPORT.html', anchor='results', label='Results')
+        route = self.studies/'research-route.json'
+        self.write(route, dict(questions=[dict(id='Q1', title='A', studies=['alpha'], evidence=[ref])]))
+        before = route.read_bytes()
+        self.assertEqual(self.ex.index()['questions'][0]['evidence'], [ref])
+        self.assertEqual(route.read_bytes(), before)
+
+    def test_damaged_route_is_read_only(self):
+        route = self.studies/'research-route.json'
+        route.write_text('{')
+        self.assertEqual(self.ex.index()['questions'], [])
+        self.assertEqual(route.read_text(), '{')
+
+    def test_minimal_study_and_home_use_real_evaluations(self):
         self.write(self.run/'status.json', dict(status='COMPLETED', validation={'acc': 0}, selected_step=0, time=1234))
         self.write(self.run/'test.json', dict(step=3, metrics={'acc': .8}))
         record = self.ex.index()['studies']['alpha']
@@ -156,6 +292,28 @@ class Walkthrough(unittest.TestCase):
             self.assertIn("filename*=UTF-8''%E6%95%B0%E6%8D%AE.csv", response.headers['Content-Disposition'])
         html = self.get('/api/history?study=alpha')['html']
         self.assertIn('<td>&lt;a,b&gt;</td>', html)
+
+    def test_attachment_cards_keep_previews_with_their_files_and_disambiguate_runs(self):
+        from history import archive_content
+        files = {}
+        for filename in ('runs/a/sample.png', 'runs/b/sample.png', 'runs/b/test.json',
+                         'runs/a/a&b.csv', 'runs/b/val_confusion.png', 'runs/b/val_confusion.csv'):
+            path = self.study / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('col,value\nA,7\n', encoding='utf-8')
+            files[filename] = path
+        html = archive_content({'alpha': files}, 'alpha', '')
+        self.assertEqual(html.count('class="file-grid"'), 3)
+        self.assertEqual(html.count('class="file-card"'), len(files))
+        self.assertEqual(html.count('class="file-link"'), len(files))
+        self.assertEqual(html.count('class="file-zoom"'), 3)
+        for folder in ('runs/a', 'runs/b'):
+            self.assertIn(f'aria-label="放大 {folder}/sample.png"', html)
+            self.assertIn(f'<strong>sample.png</strong><small>{folder}</small>', html)
+        self.assertIn('<strong>a&amp;b.csv</strong>', html)
+        self.assertEqual(html.count('预览表格'), 1)
+        self.assertEqual(html.count('混淆矩阵计数'), 1)
+        self.assertRegex(html, r'<figcaption>[^\n]*?val_confusion.png[^\n]*?</figcaption><details>')
 
     def test_demo_failure_and_archive_matrix(self):
         _, studies = demo.populate(self.study)

@@ -42,7 +42,7 @@ defaults:
 
 datasets:
   pastishd:
-    loss: &loss {type: loss, title: 训练损失, note: 每步记录的优化目标}
+    loss: &loss {type: loss, title: 训练损失}
     validation: {type: validation, title: 验证 mIoU, note: '%'}
     classes: {type: class_iou, title: 每类 IoU, wide: true}
     memory: {type: line, title: 显存记录, note: GiB, wide: true, series: [{source: telemetry, field: allocated_gib, label: '{run}'}]}

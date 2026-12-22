@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="eo-report-version" content="1">
+  <meta name="eo-study" content="{{实验ID}}">
+  <meta name="eo-question" content="{{问题ID}}">
+  <title>{{实验名}} · 实验报告</title>
+  <style>
+    * { box-sizing:border-box }
+    body { margin:0; padding:0; background:white; color:#354860; font:15px/1.72 "Segoe UI","Microsoft YaHei",sans-serif; font-variant-numeric:tabular-nums }
+    main { max-width:1080px; padding:clamp(16px,3vw,36px); margin:auto }
+    h1,h2,h3,strong { color:#152f52; line-height:1.4 }
+    h1 { margin:0; font-size:clamp(22px,3vw,30px) }
+    h2 { margin:0 0 12px; font-size:19px }
+    a,summary { color:#1459a8; cursor:pointer; text-underline-offset:4px }
+    a { text-decoration:none } a:hover { text-decoration:underline }
+    small,figcaption { color:#607188; font-size:13px }
+    header p { background:#f1f7ff; border-left:3px solid #2079e6; padding:12px 16px; border-radius:0 9px 9px 0 }
+    section { padding:22px 0; border-top:1px solid #e3eaf2 }
+    .scroll { overflow:auto }
+    table { border-collapse:collapse; width:100%; font-size:14px }
+    th,td { padding:10px; text-align:left; border-bottom:1px solid #e3eaf2; white-space:nowrap }
+    th { background:#f5f8fc; font-weight:600 }
+    img,svg { max-width:100%; height:auto } figure { margin:12px 0 }
+    pre { overflow:auto; padding:12px; background:#f5f8fc; border-radius:8px }
+  </style>
+</head>
+<body>
+<main>
+  <!-- 发布前替换所有双花括号字段，删除不适用的内容与链接。请保持已引用的 id 稳定。 -->
+  <header>
+    <h1 id="summary">{{实验名}}</h1>
+    <small>{{数据集与划分}} · {{实验日期}} · {{状态}}</small>
+    <p>{{关键观察、数值、单位及适用条件}}</p>
+  </header>
+  <section id="design">
+    <h2>实验设计</h2>
+    <p>{{研究假设、基线、唯一改动、数据划分和训练预算}}</p>
+  </section>
+  <section id="results">
+    <h2>实验结果</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>运行</th><th>状态</th><th>评估步数</th><th>数据划分</th><th>{{指标与单位}}</th></tr></thead>
+        <tbody>
+          <tr><td><a href="/runs/{{运行ID}}">{{运行ID}} ↗</a></td><td>{{状态}}</td><td>{{步数}}</td><td>{{划分}}</td><td>{{原始结果}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <small>{{统计口径、纳入的运行数与缺失值处理}}</small>
+    <!-- 可插入内联 SVG、下面的本地图件，或带静态后备内容的离线交互图。
+    <figure>
+      <img id="validation-curve" src="assets/validation.png" alt="各次运行的验证指标随训练步数变化">
+      <figcaption>验证集曲线 · {{数据来源}}</figcaption>
+    </figure>
+    -->
+  </section>
+  <section id="analysis">
+    <h2>结果讨论</h2>
+    <p>{{观察、异常情况、局限与待验证解释}}</p>
+  </section>
+  <section id="conclusion">
+    <h2>结论与下一步</h2>
+    <p>{{已有证据支持的结论及下一步计划}}</p>
+  </section>
+  <section id="reproduction">
+    <h2>复现与来源</h2>
+    <details>
+      <summary>查看运行配置和数据来源</summary>
+      <pre><code>{{相对路径、种子、环境、关键超参数和复现命令}}</code></pre>
+    </details>
+  </section>
+</main>
+</body>
+</html>

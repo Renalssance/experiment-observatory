@@ -4,34 +4,47 @@
     <div class="runtime-controls">
       <span id="connection" class="muted">正在连接</span>
       <label class="control"><input id="auto" type="checkbox" checked> 自动更新 · 3 秒</label>
-      <button id="refresh" class="button" type="button">刷新</button>
+      <button id="refresh" class="button" type="button"><svg class="kubai-icon" aria-hidden="true"><use href="#kubai-rotate-cw"/></svg>刷新</button>
     </div>
   </header>
 
   <div class="workspace-split">
     <aside class="sheet workspace-index runtime-index" aria-labelledby="run-list-title">
-      <div class="workspace-index-head"><h2 id="run-list-title">运行记录</h2><span id="count" class="muted">—</span></div>
+      <div class="workspace-index-head">
+        <h2 id="run-list-title">运行记录</h2><span id="count" class="muted"></span>
+        <button type="button" id="locate-run" title="定位当前运行" aria-label="定位当前运行"><svg class="kubai-icon" aria-hidden="true"><use href="#kubai-locate"/></svg></button>
+      </div>
       <div class="runtime-filter">
-        <input id="search" aria-label="筛选运行记录" placeholder="搜索运行记录" type="search">
+        <label class="run-search icon-field">
+          <svg class="kubai-icon" aria-hidden="true"><use href="#kubai-search"/></svg>
+          <input id="search" aria-label="筛选运行记录" placeholder="搜索实验或运行 ID" type="search">
+          <svg class="kubai-icon native-indicator" aria-hidden="true"><use href="#kubai-x"/></svg>
+        </label>
         <div class="runtime-state-tools">
-          <select id="run-state-filter" aria-label="按运行状态筛选"><option value="">全部状态</option></select>
-          <button type="button" class="plain-button" id="locate-run">定位当前</button>
+          <button type="button" data-filter="">全部</button>
+          <button type="button" data-filter="RUNNING">运行中</button>
+          <button type="button" data-filter="attention">异常</button>
+        </div>
+        <div class="run-more">
+          <span class="icon-field"><select id="run-state-filter" aria-label="按运行状态筛选" hidden></select><svg class="kubai-icon" aria-hidden="true"><use href="#kubai-chevron-down"/></svg></span>
+          <button id="exact-filter" type="button" hidden>清除筛选</button>
         </div>
       </div>
-      <div id="runtime-undo" class="runtime-undo" hidden><span id="deleted-record" role="status"></span><button id="undo-delete" type="button">撤销删除</button></div>
       <div id="runs" role="group" aria-label="运行列表"></div>
     </aside>
 
     <div class="runtime-board">
-      <header id="run-heading" class="runtime-run-heading" hidden>
-        <div><h2 id="title"></h2>
-          <div class="run-metadata">
-            <dl id="record-meta" aria-label="运行信息"></dl>
-            <dl id="subtitle" aria-label="执行信息"></dl>
-          </div>
-          <div class="runtime-links"><a id="run-detail-link">实验详情 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a><a id="run-archive-link">实验档案 <svg class="kubai-action" width="1em" height="1em" aria-hidden="true"><use href="#kubai-arrow-right"/></svg></a></div>
+      <div id="outside-filter" hidden>当前运行不在筛选结果中<button type="button">清除筛选并定位</button></div>
+      <header id="run-heading" class="sheet runtime-run-heading" hidden>
+        <div class="runtime-identity">
+          <h2><a id="title"></a></h2><span id="state">—</span>
         </div>
-        <span id="state" class="badge">—</span>
+        <div class="run-metadata">
+          <dl id="record-meta" aria-label="运行信息"></dl>
+          <button id="show-execution" type="button" aria-controls="subtitle" aria-expanded="false" hidden>更多信息<svg class="kubai-icon" aria-hidden="true"><use href="#kubai-chevron-down"/></svg></button>
+        </div>
+        <dl id="subtitle" aria-label="执行信息" hidden></dl>
+        <div id="runtime-progress" hidden></div>
       </header>
       <div id="notice" class="runtime-notice" role="status"></div>
       <div id="warnings" class="runtime-notice" role="status"></div>
@@ -44,6 +57,7 @@
           <button type="button" class="active" data-tab="metrics" aria-pressed="true" aria-controls="metrics">指标曲线</button>
           <button type="button" data-tab="images" aria-pressed="false" aria-controls="images">运行图件</button>
           <button type="button" data-tab="config" aria-pressed="false" aria-controls="config">配置与记录</button>
+          <button id="scale-range" type="button" aria-pressed="false" hidden>全部曲线 · 纵轴全幅</button>
         </nav>
 
         <section id="metrics" class="tab-panel runtime-panels">

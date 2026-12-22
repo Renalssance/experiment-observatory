@@ -22,11 +22,11 @@ const campaignView = (() => {
     const bottom = h - (small ? 19 : 33);
     const values = series.flatMap(item => item.points);
     if (!values.length) return '<p class="muted">暂无有效曲线记录</p>';
-    const maxStep = Math.max(1, ...values.map(p => p[0]));
-    const min = Math.min(...values.map(p => p[1]));
-    const max = Math.max(...values.map(p => p[1]));
+    const maxStep = values.reduce((n,p)=>Math.max(n,p[0]),1);
+    const min = values.reduce((n,p)=>Math.min(n,p[1]),Infinity);
+    const max = values.reduce((n,p)=>Math.max(n,p[1]),-Infinity);
     const span = Math.max(max - min, .001);
-    const low = Math.max(0, min - span * .1);
+    const low = min < 0 ? min - span * .1 : Math.max(0, min - span * .1);
     const high = max + span * .13;
     const x = step => left + step / maxStep * (right - left);
     const y = value => bottom - (value - low) / (high - low) * (bottom - top);
@@ -107,33 +107,41 @@ const campaignView = (() => {
       <div class="sheet progress-content">${issue ? `<p class="muted" role="status">${escape(issue)}</p>` : ''}
       <p>${[liveState(snapshot, archivedCompleted), livePhase(status, snapshot)].filter(Boolean).join(' · ')}</p>
       <div class="live-total">${maximum ? `<progress aria-label="训练总进度" value="${total}" max="${maximum}"></progress>` : ''}<span class="numeric">${records.length} 组合计 · ${int.format(total)}${maximum ? ` / ${int.format(maximum)}` : ''} 步${epochsPerGroup ? '' : ' · 总轮数未登记'}</span></div>
-      <div class="table-wrap" tabindex="0" role="region" aria-label="各组训练进度"><table class="run-table"><thead><tr>${['种子', '组别', '状态', '训练步', '最近评估步', escape(snapshot.validation_label || '验证指标')].map(field => `<th scope="col">${field}</th>`).join('')}</tr></thead>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="各组训练进度"><table class="run-table"><thead><tr>${['种子', '组别', '状态', '训练步', '最近评估步', escape(snapshot.validation_label || '验证指标')].map(field => `<th scope="col">${escape(field)}</th>`).join('')}</tr></thead>
       <tbody>${records.map(({label, latest, completed, groupState}) => `<tr><td class="numeric">${escape(snapshot.seed ?? "—")}</td><td class="group">${label}</td><td>${statusBadge(({已完成:'COMPLETED',失败:'FAILED',运行中:'RUNNING'})[groupState] || 'UNCONFIRMED', groupState)}</td><td class="numeric">${int.format(completed)}${epochsPerGroup ? ` / ${int.format(groupSteps)}` : ''}</td><td class="numeric">${latest ? int.format(latest.epoch * stepsPerEpoch) : '—'}</td><td class="numeric">${latest ? score(latest.val_miou * 100) : '—'}</td></tr>`).join('')}</tbody></table></div></div>
       </section><section class="section" id="curves"><div class="section-head"><h2>曲线</h2><span class="muted">轮末评估</span></div><div class="chart-layout">${metrics.map(chart).join('')}</div></section>`;
   }
 
-  function results(runs, linkRuns = true, title = '各次运行的登记结果') {
-    const fields = ['运行 ID', '组别', '种子', '执行主机', '状态', '已登记验证结果', '已登记测试结果', '评估检查点'];
+  function results(runs, linkRuns = true, title = '各次运行的登记结果', comparison) {
+    const groupName = group => liveGroups[group]?.label || group;
+    const shared = key => linkRuns && runs.length && runs[0][key] && runs.every(r=>r[key]===runs[0][key]) ? runs[0][key] : '';
+    const group = shared('group'), host = shared('host');
+    const note = [group && '组别 '+groupName(group),host && '执行主机 '+host].filter(Boolean).join(' · ');
+    const fields = ['运行 ID', !group && '组别', '种子', !host && '执行主机', '状态', '已登记验证结果', '已登记测试结果', '评估检查点'].filter(Boolean);
+    if (comparison) fields.push('预算','各自最终差'+comparison.unit,'共同步差'+comparison.unit);
     const metric = (value, formats) => {
       if (Number.isFinite(value)) return score(100*value);
       const fields = Object.entries(value?.metrics || value || {}).filter(([,v])=>Number.isFinite(v));
-      return fields.map(([k,v]) => escape(k)+' '+displayMetric(v,k,formats?.[k])).join(' · ') || '—';
+      return fields.map(([k,v]) => escape(metricName(k))+' '+displayMetric(v,k,formats?.[k])).join(' · ') || '—';
     };
-    return `<section class="section"><div class="section-head"><h2>${linkRuns ? title : '本次运行结果'}</h2></div><div class="sheet table-wrap" tabindex="0" role="region" aria-label="运行与结果"><table class="run-table">
-      <thead><tr>${fields.map(field => `<th scope="col">${field}</th>`).join('')}</tr></thead><tbody>
+    return `<section class="section"><div class="section-head"><h2>${linkRuns ? title : '本次运行结果'}</h2>${note?`<span class="muted">${escape(note)}</span>`:''}${comparison?.control || ''}</div><div class="sheet table-wrap" tabindex="0" role="region" aria-label="运行与结果"><table class="run-table">
+      <thead><tr>${fields.map(field => `<th scope="col">${escape(field)}</th>`).join('')}</tr></thead><tbody>
       ${runs.map(run => {
-        const name = escape(run.id);
+        const name = escape(run.id || '—');
         const selected = run.selected || {};
         const inheritedCheckpoint = Number.isInteger(run.checkpoint_step)
           ? `继承 ${int.format(run.checkpoint_step)} 步` : '—';
         const checkpoint = selected.epoch
           ? `第 ${selected.epoch} 轮${run.evaluation_step ? ` · ${int.format(run.evaluation_step)} 步` : ''}`
           : Number.isInteger(run.evaluation_step) ? `评估 ${int.format(run.evaluation_step)} 步` + (inheritedCheckpoint === '—' ? '' : ` · ${inheritedCheckpoint}`) : inheritedCheckpoint;
-        return `<tr><td>${linkRuns ? `<a href="/runs/${encodeURIComponent(run.id)}">${name}</a>` : name}</td>
-          <td>${escape(liveGroups[run.group]?.label || run.group || '—')}</td><td>${escape(run.seed ?? '—')}</td>
-          <td>${escape(run.host || '—')}</td><td>${statusBadge(run.state)}</td>
-          <td>${metric(run.validation,run.metric_formats?.validation)}</td><td>${metric(run.test,run.metric_formats?.test)}</td><td>${checkpoint}
-          ${selected.sha ? `<br><code title="${escape(selected.sha)}">${escape(selected.sha.slice(0, 12))}</code>` : ''}</td></tr>`;
+        const testStep = Number.isInteger(run.test_step) && run.test_step!==run.evaluation_step ? `<br>测试 ${int.format(run.test_step)} 步` : '';
+        const delta = comparison?.deltas.get(run);
+        return `<tr${delta?.isControl?' class="control-group"':''}><td>${linkRuns && run.id ? `<a href="/runs/${encodeURIComponent(run.id)}">${name}</a>` : name}</td>
+          ${group?'':`<td class="group">${escape(groupName(run.group) || '—')}</td>`}<td>${escape(run.seed ?? '—')}</td>
+          ${host?'':`<td>${escape(run.host || '—')}</td>`}<td>${statusBadge(run.state)}</td>
+          <td>${metric(run.validation,run.metric_formats?.validation)}</td><td>${metric(run.test,run.metric_formats?.test)}</td><td>${checkpoint}${testStep}
+          ${selected.sha ? `<br><code title="${escape(selected.sha)}">${escape(selected.sha.slice(0, 12))}</code>` : ''}</td>
+          ${comparison?`<td>${escape(delta?.budget ?? '—')}</td><td class="delta">${delta?.closing || '—'}</td><td class="delta">${delta?.aligned || '—'}</td>`:''}</tr>`;
       }).join('')}</tbody></table></div></section>`;
   }
 

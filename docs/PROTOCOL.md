@@ -1,6 +1,6 @@
 # 实验观测台数据协议
 
-从[最小接入示例](../README.md#data)开始，按需补充下列字段。文件使用 UTF-8，JSON 对象中的数值请写成数字。缺失值可省略，切勿补零。原生记录中 0、负数和小数均有效，不能使用 NaN 或 Infinity。
+从[最小接入示例](GUIDE.md#data)开始，按需补充下列字段。文件使用 UTF-8，JSON 对象中的数值请写成数字。缺失值可省略，切勿补零。原生记录中 0、负数和小数均有效，不能使用 NaN 或 Infinity。
 
 ## 目录与标识
 
@@ -9,8 +9,8 @@
 | `results/<目录名>/` | 独立运行。目录名用于运行 URL。至少有 `run.json`、`status.json`、`monitor.json`、`train.jsonl`、`val.jsonl` 之一。 |
 | `studies/<实验ID>/experiment.json` | 新建实验的登记文件。实验 ID 只能包含英文字母、数字、下划线、点和连字符，不能为单个点或两个点。 |
 | `studies/<实验ID>/runs/<目录名>/run.json` | 实验下的运行。必须声明 `id`，也兼容 `run_id`。ID 规则同实验，可与目录名不同。 |
-| `studies/research-route.json` | 可选的研究问题分组。没有分组时，最近更新按实验列出。 |
-| `studies/<实验ID>/REPORT.md` | 可选的实验报告。档案也可读取 `SPEC.md`、`ANALYSIS.md`、`RESULTS.md` 等文档。 |
+| `studies/research-route.json` | 可选的研究问题分组。未分组的实验仍可进入首页的近期实验列表。 |
+| `studies/<实验ID>/REPORT.html`、`REPORT.md` | 可选的实验报告。优先显示 HTML，保留 Markdown、分析文档与附件。参见 [HTML 报告规范](HTML_REPORTS.md)。 |
 
 运行 ID、独立运行目录名和组合汇总 ID 应全局唯一。独立运行建议使用与目录名相同的 `id`。服务启动时 `--root` 指向已有的 results 目录，只有实验目录时可传一个空目录。只有独立运行时省略 `--studies`。
 
@@ -72,11 +72,17 @@ python validate.py --root results --studies studies --charts docs/charts.example
 }
 ```
 
-**分组**  在 `studies/research-route.json` 中登记问题。最近更新按每个问题取最近一项，最多显示五项。未归类实验可从研究路线进入。
+**分组**  在 `studies/research-route.json` 中登记问题。首页的研究进展按每个问题取最近一项实验，再展示最近有更新的三个问题。近期实验单独按更新时间展示五项，实验日期热力图按 `date` 统计。研究路线包含完整列表和未归类实验。
 
 ```json
 {"questions":[{"id":"quality","title":"哪种方案提高了准确率？","studies":["classify-v1","classify-v2"]}]}
 ```
+
+问题可以额外填写 `status`、`baseline`（已关联实验的 ID）、`metrics`（按优先级排列，如 `["validation.accuracy","test.accuracy"]`）、`conclusion`、`next_plan` 和 `evidence`。例如 `[{"study":"classify-v1","file":"REPORT.md"},{"study":"classify-v2","file":""}]` 分别关联报告和实验详情。文件须在对应档案中可见。结论由研究人员填写。
+
+研究问题及实验归属由本地项目维护。观测台读取 `research-route.json` 中问题的 `studies`，并合并各实验 `experiment.json` 中的 `question_ids`。`exclude_studies` 仅排除从实验声明继承的关联。页面中的临时比较和筛选不会更新文件。
+
+问题详情按实验、数据划分和指标字段各取最近一次有值运行的登记采样。查看 `observations` 可核对来源、步数、数据集和单位。只有两边实验和运行均已完成，数据集、字段、划分、单位、步数及登记的样本、预算和统计方式一致时才计算差值。未登记的条件仍需人工核对。百分比之间的差值按百分点（pp）显示。
 
 ## 运行、评估与心跳
 
@@ -159,4 +165,4 @@ method,step,value
 调低学习率,100,91.89
 ```
 
-档案页可预览 1 MB 以内的 CSV，最多 50 行数据、24 列，每个单元格最多展示 256 个字符。下载保留原文件名与内容。与 `*_confusion.png` 同目录、同名的 CSV 可作为计数表紧邻图片展示。网页编辑写入 `observatory-edit.json`，隐藏记录写入 `results/observatory-deleted-runs.json`。原始训练、评估和检查点文件保持不变。
+档案页可预览 1 MB 以内的 CSV，最多 50 行数据、24 列，每个单元格最多展示 256 个字符。下载保留原文件名与内容。与 `*_confusion.png` 同目录、同名的 CSV 可作为计数表紧邻图片展示。观测台仅展示数据。旧版的 `observatory-edit.json` 和 `results/observatory-deleted-runs.json` 仍可读取，服务不会创建或修改这些文件。

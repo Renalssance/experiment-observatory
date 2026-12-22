@@ -101,6 +101,7 @@ def summary_cards(specifications, detail, run, test):
                             card['unit'] = 'fraction'
                         else:
                             card['raw'] = True
+                            card['precision'] = spec.get('precision', 3)
                     if field == '{iou}':
                         field = detail['iou_field']
                     value = row.get(field)

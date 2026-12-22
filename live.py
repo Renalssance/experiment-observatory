@@ -1,10 +1,8 @@
 """Pull the full-sample campaign's progress and epoch metrics over SSH."""
 import math
 import subprocess
-import sys
 import time
 from pathlib import Path
-from recorder import atomic_json
 from store import strict_json
 
 
@@ -66,10 +64,6 @@ class LiveExperiment:
 
         now = time.time()
         self.snapshot = {**data, 'connected': True, 'synced_at': now, 'last_attempt_at': now, 'sync_error': None}
-        try:
-            atomic_json(self.cache, self.snapshot)
-        except OSError as exc:
-            print(f'Cannot save live snapshot: {exc}', file=sys.stderr, flush=True)
 
     def poll(self, stop):
         while not stop.is_set():

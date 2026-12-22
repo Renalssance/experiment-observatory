@@ -1,9 +1,7 @@
-"""List linked runtime records and keep local, reversible deletions."""
-from threading import Lock
-from urllib.parse import quote, urlencode
+"""List runtime records, respecting any existing local visibility index."""
+from urllib.parse import quote
 
 from history import url as archive_url
-from recorder import atomic_json
 from store import strict_json, REVISION_FILES
 from experiments import run_metadata
 
@@ -14,7 +12,6 @@ class RuntimeRecords:
         self.live = live
         self.experiments = experiments
         self.path = store.root / 'observatory-deleted-runs.json'
-        self.lock = Lock()
 
     @staticmethod
     def _summary(snapshot, directory, run, *, full=False):
@@ -107,8 +104,7 @@ class RuntimeRecords:
     def list(self, snapshot=None, index=None):
         warnings = []
         try:
-            with self.lock:
-                deleted = self._deleted()
+            deleted = self._deleted()
         except (OSError, ValueError):
             deleted = []
             warnings.append('隐藏记录索引无法读取，暂时显示全部运行。')
@@ -125,22 +121,4 @@ class RuntimeRecords:
                          key=lambda record: (record['kind'] == 'campaign',
                                              record['time'] if type(record['time']) in (float, int) else 0),
                          reverse=True)
-        last_deleted = next((runs[key] for key in reversed(deleted) if key in runs), None)
-        return {'records': visible, 'last_deleted': last_deleted, 'warnings': warnings}
-
-    def set_visible(self, run_id, visible):
-        if not any(record['id'] == run_id for record in self._records()):
-            raise KeyError(run_id)
-        with self.lock:
-            deleted = self._deleted()
-            if visible and run_id in deleted:
-                deleted.remove(run_id)
-            elif not visible and run_id not in deleted:
-                deleted.append(run_id)
-            else:
-                return
-            atomic_json(self.path, deleted)
-
-    def archive_links(self, snapshot=None, index=None):
-        return {record['study_id']: '/runs?' + urlencode({'study': record['study_id']})
-                for record in self.list(snapshot, index)['records']}
+        return {'records': visible, 'warnings': warnings}

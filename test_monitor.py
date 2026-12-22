@@ -170,6 +170,15 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(detail['summaries'][1]['step'], 8)
         self.assertEqual(detail['charts'][3]['step'], 8)
 
+    def test_raw_summary_preserves_value_with_default_display_precision(self):
+        from charts import attach_charts
+        self.put('val.jsonl', {'split': 'validation', 'step': 1, 'accuracy': .91234})
+        detail = self.store.detail('pilot')
+        attach_charts(detail, self.run, self.root, {'dataset': 'custom'})
+        card = detail['summaries'][0]
+        self.assertTrue(card['raw'])
+        self.assertEqual((card['precision'], card['value']), (3, .91234))
+
     def test_summary_segmentation_uses_recorded_metric(self):
         from charts import attach_charts
         self.put('status.json', {'validation': {'miou_fixed19_absent_zero': .6,
@@ -352,7 +361,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([s['value'] for s in data['summaries'][:2]], [.65, .5])
         self.assertEqual(data['charts'][3]['bars'][0][1], .5)
 
-    def test_registered_runs_and_revision_checked_edit(self):
+    def test_registered_runs_and_read_only_metadata(self):
         root = self.root/'experiments'
         results = root/'baseline-20261022'/'results'
         results.mkdir(parents=True)
@@ -375,16 +384,15 @@ class MonitorTests(unittest.TestCase):
                 entry = json.load(response)['records'][0]
                 self.assertEqual(entry['study_id'], study.name)
                 self.assertEqual(entry['study_name'], 'Example study')
-            edit = dict(revision=record['revision'], purpose='shared', parents=[])
-            request = Request(endpoint, method='PUT', data=json.dumps(edit).encode(),
+            self.assertFalse(record['editable'])
+            request = Request(endpoint, method='PUT', data=b'{"purpose":"shared","parents":[]}',
                               headers={'Origin': base, 'Content-Type': 'application/json'})
-            with urlopen(request) as response:
-                self.assertEqual(json.load(response)['purpose'], 'shared')
-            with urlopen(endpoint) as response:
-                self.assertEqual(json.load(response)['purpose'], 'shared')
             with self.assertRaises(HTTPError) as error:
                 urlopen(request)
-            self.assertEqual(error.exception.code, 409)
+            self.assertEqual(error.exception.code, 405)
+            with urlopen(endpoint) as response:
+                self.assertEqual(json.load(response)['purpose'], 'original')
+            self.assertFalse((study/'observatory-edit.json').exists())
 
         self.check_http(Store(results), check)
 
@@ -508,6 +516,11 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(live.snapshot['connected'])
         self.assertEqual(live.snapshot['synced_at'], synced_at)
         self.assertEqual(live.snapshot['curves'], second['curves'])
+        self.assertFalse(live.cache.exists())
+        self.assertEqual(LiveExperiment(self.root).snapshot['status'], {})
+        # Pre-existing project snapshots can still be read when offline.
+        live.cache.parent.mkdir(exist_ok=True)
+        live.cache.write_text(json.dumps(second), encoding='utf-8')
         restored = LiveExperiment(self.root).snapshot
         self.assertFalse(restored['connected'])
         self.assertEqual(restored['status'], second['status'])
