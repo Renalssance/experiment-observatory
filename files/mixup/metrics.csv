@@ -1,0 +1,4 @@
+run,seed,step,value
+mixup-s42,42,10000,93.11
+mixup-s73,73,10000,93.25
+mixup-s107,107,10000,92.97

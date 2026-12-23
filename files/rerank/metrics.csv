@@ -1,0 +1,4 @@
+run,seed,step,value
+rerank-s42,42,10000,89.58
+rerank-s73,73,10000,89.72
+rerank-s107,107,10000,89.44

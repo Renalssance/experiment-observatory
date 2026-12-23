@@ -1,0 +1,1 @@
+{"status": "FAILED", "step": 50, "selected_step": 50, "validation": {"P95 延迟 (ms)": 33.28}, "error": "模拟批量推理超时，第 50 步后中止。以下数值为最后一次成功采样。"}

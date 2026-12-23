@@ -1,0 +1,4 @@
+run,seed,step,value
+smooth-s42,42,10000,92.95
+smooth-s73,73,10000,93.09
+smooth-s107,107,10000,92.81
